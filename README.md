@@ -40,7 +40,7 @@ See `ARCHITECTURE.md` for how the pieces fit together, and
 | Prediction | PyO3 (Rust ↔ Python bindings), pre-trained ML model (frozen weights), Monte Carlo engine (rayon) |
 | Data ingestion | Python, FastF1 |
 | Persistence | PostgreSQL |
-| Deployment | Docker (separate containers per service — see `ARCHITECTURE.md`) |
+| Deployment | Docker/Podman (separate containers per service — see `ARCHITECTURE.md`) |
 
 ---
 
@@ -54,7 +54,7 @@ See `ARCHITECTURE.md` for how the pieces fit together, and
 - [Rust via rustup](https://rustup.rs) (default profile — see
   `CONVENTIONS.md`)
 - [uv](https://docs.astral.sh/uv/) for Python dependency management
-- Docker + Docker Compose
+- Docker/Podman + Docker/Podman Compose
 
 ### Clone and set up
 
@@ -75,7 +75,7 @@ cd backend && cargo build && cd ..
 ### Run everything
 
 ```bash
-docker compose -f docker/docker-compose.yml up --build
+docker/podman compose -f (docker/docker)/(podman/podman)-compose.yml up --build
 ```
 
 ### Run just one piece locally (while developing)
@@ -103,7 +103,7 @@ frontend/    Rust — Axum + htmx/Maud, talks to the browser
 backend/     Rust — race state, validation, Monte Carlo engine, DB writer
 ingestion/   Python — FastF1 pull, first-pass sanitization
 migrations/  Postgres schema
-docker/      Dockerfiles + compose config
+(docker/podman)/      (Docker/podman)files + compose config
 ```
 
 ---
