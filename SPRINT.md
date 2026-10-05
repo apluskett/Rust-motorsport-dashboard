@@ -12,7 +12,7 @@ solo.
 | | Rust backend | Python / data | Frontend / UI | Reliability / testing |
 |---|---|---|---|---|
 | Alex | S1, S3 | S2 | S4, S5, S6 | S7, S8, S9 |
-| Jose | S2 | S1, S3 | S4, S5 | S7, S8, S9 |
+| Jose | S2 | S1, S3 | S4, S5, S6 | S7, S8, S9 |
 | Zack | S2, S3 | S2 | S4, S5, S6 | S7, S8, S9 |
 
 Everyone touches all four areas at least once by the end of Epoch 1/2,
