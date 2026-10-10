@@ -1,0 +1,74 @@
+# Motorsport Dashboard — Sprint 1 Compose skeleton
+#
+# Week 1 goal: `docker compose up db` gives a Postgres with the schema applied.
+# The backend and ingest services are stubs that build and stay up so the
+# three-container topology is real now, and Alex/Jose drop their code in
+# behind it without anyone restructuring Compose later.
+#
+#   docker compose up -d db          # Zack's Week 1 DoD
+#   docker compose up -d             # once the other services have code
+
+services:
+
+  db:
+    image: postgres:16-alpine
+    container_name: msd-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-msd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-msd_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-motorsport}
+    ports:
+      # Exposed so sqlx-cli and psql can reach it from the host.
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Anything in this directory runs once, on first init of an empty volume.
+      # Good enough for Week 1; sqlx migrate becomes the real path in Sprint 2.
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Other services wait on this rather than racing Postgres at startup.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-msd} -d ${POSTGRES_DB:-motorsport}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    # Alex's Axum server lands here in Sprint 1.
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: msd-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-msd}:${POSTGRES_PASSWORD:-msd_dev_password}@db:5432/${POSTGRES_DB:-motorsport}
+      RUST_LOG: ${RUST_LOG:-info}
+      BIND_ADDR: 0.0.0.0:8080
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    profiles: ["full"]   # excluded from a bare `docker compose up` until it has code
+
+  ingest:
+    # Jose's Python FastF1 service lands here in Sprint 1.
+    build:
+      context: ./ingest
+      dockerfile: Dockerfile
+    container_name: msd-ingest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      BACKEND_WS_URL: ws://backend:8080/ingest
+      FASTF1_CACHE: /cache
+    volumes:
+      - fastf1cache:/cache
+    profiles: ["full"]
+
+volumes:
+  pgdata:
+  fastf1cache:
