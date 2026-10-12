@@ -14,54 +14,86 @@ people to build conflicting assumptions into their code.
 
 ## Repo layout
 
+Lines marked **[planned]** do not exist in the repo yet — they are where
+that code goes when someone writes it. Everything else is on disk today.
+
 ```
 /
-├── frontend/                 # Rust — "Rust Front End" box in the diagram
+├── frontend/                        # [planned] Rust — "Rust Front End" box
 │   ├── src/
-│   │   ├── main.rs           # Axum server entrypoint
-│   │   ├── routes/           # HTTP routes serving Maud templates
-│   │   ├── templates/        # Maud template functions (.rs, not .html)
-│   │   ├── ws_client.rs      # htmx WS extension glue — talks to backend's
-│   │   │                     #   API/WebSocket server, not to the DB directly
-│   │   └── login.rs          # credentials pipeline UI (per diagram's "login" box)
+│   │   ├── main.rs                  # Axum server entrypoint
+│   │   ├── routes/                  # HTTP routes serving Maud templates
+│   │   ├── templates/               # Maud template functions (.rs, not .html)
+│   │   ├── ws_client.rs             # htmx WS extension glue — talks to
+│   │   │                            #   backend's API/WebSocket server,
+│   │   │                            #   not to the DB directly
+│   │   └── login.rs                 # credentials pipeline UI ("login" box)
 │   └── Cargo.toml
 │
-├── backend/                  # Rust — "Rust Back End" box in the diagram
+├── backend/                         # [planned] Rust — "Rust Back End" box
 │   ├── src/
 │   │   ├── main.rs
-│   │   ├── race_state/       # owns the Race Data Handler + race state itself
-│   │   │                     #   — ALL validation/plausibility checks live
-│   │   │                     #   here (see CONVENTIONS.md)
-│   │   ├── simulation/       # Monte Carlo engine (rayon). Assumes trusted
-│   │   │                     #   input — never validates, only simulates
-│   │   ├── db_writer/        # race data + snapshots → Postgres
-│   │   └── api/              # API/WebSocket Server box — serves the
-│   │                         #   frontend, handles capture-button /
-│   │                         #   credentials pipeline requests
+│   │   ├── race_state/              # owns the Race Data Handler + race state
+│   │   │                            #   itself — ALL validation/plausibility
+│   │   │                            #   checks live here (see CONVENTIONS.md)
+│   │   ├── simulation/              # Monte Carlo engine (rayon). Assumes
+│   │   │                            #   trusted input — never validates
+│   │   ├── db_writer/               # race data + snapshots → Postgres
+│   │   └── api/                     # API/WebSocket Server box — serves the
+│   │                                #   frontend, handles capture-button /
+│   │                                #   credentials pipeline requests
 │   └── Cargo.toml
 │
-├── ingestion/                 # Python — "Python live motorsport race data
-│   │                          #   server" box in the diagram
+├── ingestion/                       # Python — "Python live motorsport race
+│   │                                #   data server" box in the diagram
 │   ├── pyproject.toml
+│   ├── uv.lock                      # uv is the dependency manager here
 │   └── src/
-│       └── <package>/
-│           ├── fastf1_client.py   # the only place in the whole repo that
-│           │                      #   talks to FastF1 / the live timing feed
-│           └── sanitize.py        # first-pass validation before handing
-│                                  #   data to the Rust backend
+│       └── Ingestion/               # note the capital I — import paths are
+│           │                        #   case-sensitive, don't "fix" it in
+│           │                        #   isolation
+│           ├── fastf1_client.py     # the only place in the whole repo that
+│           │                        #   talks to FastF1 / the live timing feed
+│           └── sanitize.py          # first-pass validation before handing
+│                                    #   data to the Rust backend
 │
-├── migrations/                 # Postgres schema + migrations (see "Two
-│                                #   databases" below)
+├── migrations/                      # Postgres schema + migrations (see
+│   │                                #   "Database" and "Two databases" below)
+│   └── 0001_initial_schema.sql      # 9 tables, race data only so far
 │
-├── docker/
-│   ├── docker-compose.yml      # wires up all containers
-│   ├── frontend.Dockerfile
-│   ├── backend.Dockerfile
-│   └── ingestion.Dockerfile
+├── scripts/                         # dev/ops SQL and helper scripts
+│   └── verify_schema.sql            # schema + constraint check — see
+│                                    #   "Running the database" below
 │
-├── CONVENTIONS.md
-├── ARCHITECTURE.md             # this file
-└── sprint_plan.md
+├── docker/                          # all container config lives here, and
+│   │                                #   compose runs from here
+│   ├── docker-compose.yml           # wires up all containers
+│   ├── .env.example                 # copy to docker/.env — compose reads it
+│   │                                #   from THIS directory, not the repo
+│   │                                #   root. A root .env is ignored.
+│   ├── .env                         # gitignored, local only
+│   ├── frontend.Dockerfile          # [planned]
+│   ├── backend.Dockerfile           # [planned]
+│   └── ingestion.Dockerfile         # [planned]
+│
+├── testing/                         # [planned] Epoch 3 fault-injection /
+│                                    #   adversarial harness. Dev tooling,
+│                                    #   deliberately outside backend/
+│
+├── Project-Manual/                  # team process docs
+│   ├── ARCHITECTURE.md              # this file
+│   ├── CONVENTIONS.md               # code conventions, layer boundaries
+│   ├── AI_POLICY.md                 # where AI tooling is and isn't allowed
+│   └── CITATIONS.md                 # how to cite and write up sources
+│
+├── SOURCES.md                       # [planned] running summary of cited
+│                                    #   sources — see CITATIONS.md
+├── SPRINT.md                        # 9-week sprint plan
+├── README.md
+├── LICENSE
+├── .gitignore
+└── .gitattributes                   # forces LF line endings — keeps shell
+                                     #   scripts runnable inside containers
 ```
 
 ---
@@ -107,10 +139,143 @@ rather than a second schema on the same Postgres, that's a 5th.
 
 ---
 
+## Database
+
+Nine tables, all scoped to a session. Schema lives in `migrations/`.
+Only `backend/src/db_writer/` writes to Postgres — nothing else in the
+repo talks to it directly.
+
+| Table | Holds |
+|---|---|
+| `sessions` | One row per FP/Quali/Race. Everything else hangs off this. |
+| `drivers` | Per session — car numbers and teams change between events. |
+| `timing_records` | High-volume ingest table. Sector times, positions, tyres. |
+| `state_snapshots` | What `db_writer/` persists from race state. JSONB. |
+| `prediction_runs` | One row per Monte Carlo execution, with `duration_ms`. |
+| `position_predictions` | Probability per driver per finishing position. |
+| `strategy_options` | Evaluated strategies — feeds the `#strategy` panel. |
+| `captures` | Capture-button output (trailing window, server-side). |
+| `ingest_events` | Connect / disconnect / malformed. The uptime evidence trail. |
+
+Three choices worth knowing about before you add to this:
+
+**`CHECK` constraints on `timing_records` and `position_predictions`.**
+A probability above 1 or a sector of 9 is rejected by Postgres rather
+than stored. This is a backstop, **not** a replacement for the
+validation in `race_state/` — that boundary still holds. It covers the
+case where something writes to the DB on a path we didn't anticipate.
+
+**`prediction_runs.duration_ms`.** The ≤2s delivery objective has to be
+measurable from the database, not inferred from logs. The column exists
+from day one so Epoch 3 is a query rather than a retrofit.
+
+**`ingest_events`.** Without it, "99.99% uptime" and "recovery under 1%
+of session time" are assertions with nothing behind them. Cheap to
+write now, impossible to backfill in Week 8.
+
+`state_snapshots.state` is JSONB on purpose — race state will change
+shape through Epochs 1–2. Promote fields to real columns once they stop
+moving.
+
+**[open question]** — `timing_records` grows fast. Twenty cars at
+sector granularity is thousands of rows per session, and the
+accelerated simulator replays five weekends. Partitioning by
+`session_id` or a retention policy is an Epoch 2 decision, but it
+should be a decision and not a discovery during reliability testing.
+
+**[open question]** — the schema currently covers race data only. The
+companies login database has no tables yet. This is the same open
+question as "Two databases" above: a second schema on this instance
+goes in `migrations/` alongside the rest; a separate container needs
+its own migration path and a fifth service in
+`docker/docker-compose.yml`. Nobody should write auth code until this
+is settled.
+
+---
+
+## Container images
+
+All image references are **fully qualified** —
+`docker.io/library/postgres:16-bookworm` rather than
+`postgres:16-bookworm`. Docker silently prepends `docker.io/library/`
+to a bare name; Podman and nerdctl do not, and under Podman a short
+name either prompts for a registry or fails. The full path means
+`docker/docker-compose.yml` works on any OCI runtime.
+
+Application containers (`backend`, `frontend`, `ingestion`) build
+`FROM docker.io/library/ubuntu:24.04`. That is where the "runs on
+Ubuntu Server, CPU-only" claim in the design spec is actually
+demonstrated.
+
+The `db` service uses the Debian (bookworm) variant of the official
+Postgres image rather than Alpine. Alpine is musl libc; bookworm is
+glibc, same as the Ubuntu target, so text collation behaves
+identically in dev and on the deployment host.
+
+Canonical does publish an Ubuntu-built Postgres
+(`docker.io/ubuntu/postgres:16-24.04_edge`), but it is not a drop-in:
+its entrypoint is Pebble, not the standard Postgres entrypoint, and it
+does not document `/docker-entrypoint-initdb.d` — the mechanism
+currently applying our schema. Switching to it today would most likely
+produce an empty database with no error. Revisit when migrations move
+to `sqlx migrate run` and the entrypoint stops mattering.
+
+---
+
+## Running the database
+
+From the repo root:
+
+```bash
+cp docker/.env.example docker/.env
+docker compose -f docker/docker-compose.yml up -d db
+docker compose -f docker/docker-compose.yml exec -T db \
+  psql -U msd -d motorsport < scripts/verify_schema.sql
+```
+
+`verify_schema.sql` lists the tables, foreign keys and indexes, does a
+round-trip insert, then deliberately violates two `CHECK` constraints.
+**Two ERRORs at the end of that output are the test passing**, not a
+failure.
+
+Compose reads `.env` from the directory holding the compose file, so it
+lives at `docker/.env`, not the repo root. A `.env` at the root is
+ignored and the file's built-in defaults are used instead — which fails
+silently and looks like it worked.
+
+The schema applies only against an empty volume. After a schema change
+you currently need
+`docker compose -f docker/docker-compose.yml down -v`, which drops the
+data. Fine while there is nothing to lose; this is the reason to move
+to `sqlx migrate run` before Epoch 2.
+
+Containers reach the database at hostname `db`. Anything run from your
+own machine — sqlx-cli, psql, a GUI client — uses `localhost`. That
+difference is the most common thing to trip over.
+
+### Without Docker
+
+Nothing in `migrations/` is Docker-specific. On an Ubuntu host:
+
+```bash
+sudo apt install postgresql-16
+sudo -u postgres createuser --superuser msd
+sudo -u postgres psql -c "ALTER USER msd PASSWORD 'msd_dev_password';"
+sudo -u postgres createdb -O msd motorsport
+psql -U msd -d motorsport -f migrations/0001_initial_schema.sql
+psql -U msd -d motorsport -f scripts/verify_schema.sql
+```
+
+`podman compose -f docker/docker-compose.yml up -d db` also works
+as-is, which is what the fully-qualified image names are for.
+
+---
+
 ## If you're adding...
 
 | You're building | It goes in |
 |---|---|
+| A new container or service | docker/docker-compose.yml, plus a docker/<name>.Dockerfile |
 | A new Monte Carlo variable/heuristic (tire deg, aero uncertainty, etc.) | `backend/src/simulation/` |
 | A new plausibility/sanity check on incoming data (another case like the all-tie check) | `backend/src/race_state/` — **not** in `simulation/`, see CONVENTIONS.md |
 | A new dashboard panel (track map, predictions table, strategy chart) | `frontend/src/templates/` + a route in `frontend/src/routes/` |

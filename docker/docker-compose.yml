@@ -1,0 +1,109 @@
+# Wires up all containers. Per ARCHITECTURE.md that is four of them:
+# db, backend, frontend, ingestion.
+#
+# Run from the repo root:
+#   docker compose -f docker/docker-compose.yml up -d db
+#   docker compose -f docker/docker-compose.yml --profile full up -d
+#
+# Build contexts are `..` (the repo root) so each Dockerfile can COPY from
+# any crate. Image references are fully qualified (docker.io/library/...)
+# so this file works unchanged under Podman and nerdctl, which do not
+# silently default to Docker Hub the way Docker does.
+
+name: motorsport-dashboard
+
+services:
+
+  db:
+    # Ubuntu-matched Postgres: the bookworm variant is glibc, same as the
+    # Ubuntu Server deployment target. The Alpine variant is musl, where
+    # text collation behaves differently — that difference shows up in
+    # ORDER BY results and is not worth discovering later.
+    #
+    # Canonical's Ubuntu-built image (docker.io/ubuntu/postgres:16-24.04_edge)
+    # is NOT a drop-in: it uses Pebble as its entrypoint and does not
+    # document /docker-entrypoint-initdb.d, which is what applies our schema
+    # below. See the "Database" section of ARCHITECTURE.md.
+    image: docker.io/library/postgres:16-bookworm
+    container_name: msd-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-msd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-msd_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-motorsport}
+    ports:
+      # Exposed so sqlx-cli and psql can reach it from the host.
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on first init of an empty volume. Good enough for Epoch 1;
+      # sqlx migrate becomes the real path before anyone has data worth keeping.
+      - ../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Other services wait on this rather than racing Postgres at startup.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-msd} -d ${POSTGRES_DB:-motorsport}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    # Rust Back End box: race_state, simulation, db_writer, api.
+    # backend.Dockerfile should build FROM docker.io/library/ubuntu:24.04 so
+    # the application container matches the platform claimed in the spec.
+    build:
+      context: ..
+      dockerfile: docker/backend.Dockerfile
+    container_name: msd-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-msd}:${POSTGRES_PASSWORD:-msd_dev_password}@db:5432/${POSTGRES_DB:-motorsport}
+      RUST_LOG: ${RUST_LOG:-info}
+      BIND_ADDR: 0.0.0.0:8080
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    profiles: ["full"]
+
+  frontend:
+    # Rust Front End box. Talks to backend's API/WebSocket server only —
+    # never to the db service, per "What NOT to do" in ARCHITECTURE.md.
+    # Deliberately has no depends_on db.
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    container_name: msd-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_WS_URL: ws://backend:8080/ws
+      BACKEND_HTTP_URL: http://backend:8080
+      RUST_LOG: ${RUST_LOG:-info}
+      BIND_ADDR: 0.0.0.0:3000
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    profiles: ["full"]
+
+  ingestion:
+    # Python live motorsport race data server. Only place in the repo that
+    # talks to FastF1. Reaches the backend over TCP WebSocket, JSON.
+    build:
+      context: ..
+      dockerfile: docker/ingestion.Dockerfile
+    container_name: msd-ingestion
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_WS_URL: ws://backend:8080/ingest
+      FASTF1_CACHE: /cache
+    volumes:
+      - fastf1cache:/cache
+    profiles: ["full"]
+
+volumes:
+  pgdata:
+  fastf1cache:
