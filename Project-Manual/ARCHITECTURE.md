@@ -51,10 +51,16 @@ people to build conflicting assumptions into their code.
 │                                  #   data to the Rust backend
 │
 ├── migrations/                 # Postgres schema + migrations (see "Two
-│                                #   databases" below)
+│   │                            #   databases" below)
+│   └── 0001_initial_schema.sql
+│
+├── scripts/                    # dev/ops SQL and helper scripts
+│   └── verify_schema.sql       # schema + constraint check, see "Database"
 │
 ├── docker/
 │   ├── docker-compose.yml      # wires up all containers
+│   ├── .env.example            # copy to docker/.env — compose reads it
+│   │                           #   from here, not the repo root
 │   ├── frontend.Dockerfile
 │   ├── backend.Dockerfile
 │   └── ingestion.Dockerfile
@@ -111,6 +117,7 @@ rather than a second schema on the same Postgres, that's a 5th.
 
 | You're building | It goes in |
 |---|---|
+| A new container or service | docker/docker-compose.yml, plus a docker/<name>.Dockerfile |
 | A new Monte Carlo variable/heuristic (tire deg, aero uncertainty, etc.) | `backend/src/simulation/` |
 | A new plausibility/sanity check on incoming data (another case like the all-tie check) | `backend/src/race_state/` — **not** in `simulation/`, see CONVENTIONS.md |
 | A new dashboard panel (track map, predictions table, strategy chart) | `frontend/src/templates/` + a route in `frontend/src/routes/` |
