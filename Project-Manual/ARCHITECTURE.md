@@ -14,60 +14,86 @@ people to build conflicting assumptions into their code.
 
 ## Repo layout
 
+Lines marked **[planned]** do not exist in the repo yet — they are where
+that code goes when someone writes it. Everything else is on disk today.
+
 ```
 /
-├── frontend/                 # Rust — "Rust Front End" box in the diagram
+├── frontend/                        # [planned] Rust — "Rust Front End" box
 │   ├── src/
-│   │   ├── main.rs           # Axum server entrypoint
-│   │   ├── routes/           # HTTP routes serving Maud templates
-│   │   ├── templates/        # Maud template functions (.rs, not .html)
-│   │   ├── ws_client.rs      # htmx WS extension glue — talks to backend's
-│   │   │                     #   API/WebSocket server, not to the DB directly
-│   │   └── login.rs          # credentials pipeline UI (per diagram's "login" box)
+│   │   ├── main.rs                  # Axum server entrypoint
+│   │   ├── routes/                  # HTTP routes serving Maud templates
+│   │   ├── templates/               # Maud template functions (.rs, not .html)
+│   │   ├── ws_client.rs             # htmx WS extension glue — talks to
+│   │   │                            #   backend's API/WebSocket server,
+│   │   │                            #   not to the DB directly
+│   │   └── login.rs                 # credentials pipeline UI ("login" box)
 │   └── Cargo.toml
 │
-├── backend/                  # Rust — "Rust Back End" box in the diagram
+├── backend/                         # [planned] Rust — "Rust Back End" box
 │   ├── src/
 │   │   ├── main.rs
-│   │   ├── race_state/       # owns the Race Data Handler + race state itself
-│   │   │                     #   — ALL validation/plausibility checks live
-│   │   │                     #   here (see CONVENTIONS.md)
-│   │   ├── simulation/       # Monte Carlo engine (rayon). Assumes trusted
-│   │   │                     #   input — never validates, only simulates
-│   │   ├── db_writer/        # race data + snapshots → Postgres
-│   │   └── api/              # API/WebSocket Server box — serves the
-│   │                         #   frontend, handles capture-button /
-│   │                         #   credentials pipeline requests
+│   │   ├── race_state/              # owns the Race Data Handler + race state
+│   │   │                            #   itself — ALL validation/plausibility
+│   │   │                            #   checks live here (see CONVENTIONS.md)
+│   │   ├── simulation/              # Monte Carlo engine (rayon). Assumes
+│   │   │                            #   trusted input — never validates
+│   │   ├── db_writer/               # race data + snapshots → Postgres
+│   │   └── api/                     # API/WebSocket Server box — serves the
+│   │                                #   frontend, handles capture-button /
+│   │                                #   credentials pipeline requests
 │   └── Cargo.toml
 │
-├── ingestion/                 # Python — "Python live motorsport race data
-│   │                          #   server" box in the diagram
+├── ingestion/                       # Python — "Python live motorsport race
+│   │                                #   data server" box in the diagram
 │   ├── pyproject.toml
+│   ├── uv.lock                      # uv is the dependency manager here
 │   └── src/
-│       └── <package>/
-│           ├── fastf1_client.py   # the only place in the whole repo that
-│           │                      #   talks to FastF1 / the live timing feed
-│           └── sanitize.py        # first-pass validation before handing
-│                                  #   data to the Rust backend
+│       └── Ingestion/               # note the capital I — import paths are
+│           │                        #   case-sensitive, don't "fix" it in
+│           │                        #   isolation
+│           ├── fastf1_client.py     # the only place in the whole repo that
+│           │                        #   talks to FastF1 / the live timing feed
+│           └── sanitize.py          # first-pass validation before handing
+│                                    #   data to the Rust backend
 │
-├── migrations/                 # Postgres schema + migrations (see "Two
-│   │                            #   databases" below)
-│   └── 0001_initial_schema.sql
+├── migrations/                      # Postgres schema + migrations (see
+│   │                                #   "Database" and "Two databases" below)
+│   └── 0001_initial_schema.sql      # 9 tables, race data only so far
 │
-├── scripts/                    # dev/ops SQL and helper scripts
-│   └── verify_schema.sql       # schema + constraint check, see "Database"
+├── scripts/                         # dev/ops SQL and helper scripts
+│   └── verify_schema.sql            # schema + constraint check — see
+│                                    #   "Running the database" below
 │
-├── docker/
-│   ├── docker-compose.yml      # wires up all containers
-│   ├── .env.example            # copy to docker/.env — compose reads it
-│   │                           #   from here, not the repo root
-│   ├── frontend.Dockerfile
-│   ├── backend.Dockerfile
-│   └── ingestion.Dockerfile
+├── docker/                          # all container config lives here, and
+│   │                                #   compose runs from here
+│   ├── docker-compose.yml           # wires up all containers
+│   ├── .env.example                 # copy to docker/.env — compose reads it
+│   │                                #   from THIS directory, not the repo
+│   │                                #   root. A root .env is ignored.
+│   ├── .env                         # gitignored, local only
+│   ├── frontend.Dockerfile          # [planned]
+│   ├── backend.Dockerfile           # [planned]
+│   └── ingestion.Dockerfile         # [planned]
 │
-├── CONVENTIONS.md
-├── ARCHITECTURE.md             # this file
-└── sprint_plan.md
+├── testing/                         # [planned] Epoch 3 fault-injection /
+│                                    #   adversarial harness. Dev tooling,
+│                                    #   deliberately outside backend/
+│
+├── Project-Manual/                  # team process docs
+│   ├── ARCHITECTURE.md              # this file
+│   ├── CONVENTIONS.md               # code conventions, layer boundaries
+│   ├── AI_POLICY.md                 # where AI tooling is and isn't allowed
+│   └── CITATIONS.md                 # how to cite and write up sources
+│
+├── SOURCES.md                       # [planned] running summary of cited
+│                                    #   sources — see CITATIONS.md
+├── SPRINT.md                        # 9-week sprint plan
+├── README.md
+├── LICENSE
+├── .gitignore
+└── .gitattributes                   # forces LF line endings — keeps shell
+                                     #   scripts runnable inside containers
 ```
 
 ---
