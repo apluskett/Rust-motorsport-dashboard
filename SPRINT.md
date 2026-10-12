@@ -12,7 +12,7 @@ solo.
 | | Rust backend | Python / data | Frontend / UI | Reliability / testing |
 |---|---|---|---|---|
 | Alex | S1, S3 | S2 | S4, S5, S6 | S7, S8, S9 |
-| Jose | S2 | S1, S3 | S4, S5, S6 | S7, S8, S9 |
+| Jose | S2 | S1, S3 | S4, S5 | S7, S8, S9 |
 | Zack | S2, S3 | S2 | S4, S5, S6 | S7, S8, S9 |
 
 Everyone touches all four areas at least once by the end of Epoch 1/2,
@@ -82,13 +82,27 @@ in `race_state` in Rust and gets persisted to Postgres.
 | Owner | Focus |
 |---|---|
 | Alex | Monte Carlo engine skeleton with `rayon` parallelization; runs N simulations on a fixed test input |
-| Jose | PyO3 integration: load the frozen-weight prediction model, confirm Rust can call into it and get output back |
+| Jose | **ONNX integration (not PyO3 — see note below):** export the frozen-weight prediction model to `.onnx` format, load it in Rust via the `ort` crate, confirm Rust can run inference on it and get output back |
 | Zack | Full containerization of all 3 services (not shared, per the fault-isolation design); confirm `docker compose up` runs the whole stack; first pass memory-safety review (`#![forbid(unsafe_code)]` check) |
 
 **Epoch 1 demo checkpoint:** live data → validated race state → Monte
 Carlo engine produces *some* output (accuracy doesn't matter yet) → all
 three containers run independently and can be killed/restarted without
 taking each other down.
+
+> **Why ONNX instead of PyO3:** the original plan called for PyO3
+> (embedding a Python interpreter in the Rust backend to call the trained
+> model directly). Since the actual need here is inference only — load an
+> already-trained, frozen model and get predictions back, not run
+> arbitrary Python or train in Rust — ONNX is a better fit. The model
+> still gets trained in Python like planned, just exported once to the
+> `.onnx` format at the end instead of being called live. The backend
+> then runs inference in pure Rust via the `ort` crate, no embedded
+> Python runtime at all. This matters for the reliability thesis
+> specifically: PyO3 means a second language runtime (with its own GIL
+> and its own way to crash) living inside the "memory-safe,
+> crash-resistant" backend. ONNX removes that risk surface entirely and
+> keeps the deployed backend as a single compiled Rust binary.
 
 ---
 
