@@ -1,0 +1,298 @@
+# DATA_CONTRACT.md
+
+The wire format between the Python ingestion service and the Rust
+backend. This is the one document both sides are written against — if
+Python changes what it sends or Rust changes what it accepts, it
+changes here first, in a PR both owners review.
+
+Machine-readable schema: `contracts/race_update.schema.json`.
+Example messages: `contracts/examples/`.
+
+---
+
+## Transport
+
+**WebSocket, JSON text frames.** Python is the client, Rust is the
+server. This matches the "TCP WebSocket, JSON" label on the System
+Architecture diagram.
+
+```
+ingestion (client)  ──ws://backend:3369/ingest──>  backend (server)
+```
+
+**[decision] Why WebSocket and not HTTP POST per update.** Timing data
+arrives as a push from the source, not on request. With POST-per-update
+we would pay a TCP and HTTP handshake per sector time, and we would
+have no way to tell a quiet race from a dead connection. A long-lived
+socket gives us both, and the reliability work in Epoch 3 depends on
+being able to detect a dropped connection — which a stateless POST
+endpoint cannot do by definition.
+
+**[decision] Why not gRPC.** It would give us a generated, type-checked
+contract for free, which is real. It also adds protobuf toolchain and
+codegen to both services in a 9-week project where nobody has written
+Rust before, and the frontend already speaks JSON over WebSocket to the
+backend. One wire format across the whole system is worth more here
+than compile-time codegen on one hop.
+
+**Direction is one-way.** Python sends, Rust acknowledges. Rust never
+pushes race data back down this socket. Predictions go out over the
+separate frontend socket.
+
+---
+
+## Envelope
+
+Every message is a JSON object with a `type` discriminator:
+
+```json
+{
+  "v": 1,
+  "type": "timing_update",
+  "seq": 1482,
+  "sent_at": "2026-10-17T14:22:31.442Z",
+  "payload": { }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
+| `type` | string | `session_start`, `timing_update`, or `heartbeat`. |
+| `seq` | integer | Monotonic, starts at 0 on each new connection. |
+| `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
+| `payload` | object | Shape determined by `type`. |
+
+**[decision] Why a tagged envelope rather than bare payloads.** A
+`type` tag maps directly onto a Rust enum with
+`#[serde(tag = "type", content = "payload")]`, which means adding a
+message type later becomes a compile error at every match site instead
+of a silently ignored message. The alternative — a flat object with
+optional fields — compiles fine and fails at runtime.
+
+**[decision] Why `seq` exists.** It is how the backend detects that it
+missed messages. If `seq` jumps from 1482 to 1485, two updates were
+lost and that fact gets written to `ingest_events`. Without it, a gap
+in the data is indistinguishable from a quiet period on track, and the
+"no dropped or malformed telemetry" item on the evaluation checklist
+has nothing behind it. `seq` resets on reconnect because it is
+per-connection, not per-session — the reconnect itself is the event
+worth logging.
+
+---
+
+## Message types
+
+### `session_start`
+
+Sent once, immediately after the socket opens, before any
+`timing_update`. Tells the backend which session the following data
+belongs to.
+
+```json
+{
+  "v": 1,
+  "type": "session_start",
+  "seq": 0,
+  "sent_at": "2026-10-17T14:00:00.000Z",
+  "payload": {
+    "season": 2026,
+    "event_name": "Bahrain Grand Prix",
+    "session_type": "R",
+    "circuit": "Bahrain International Circuit",
+    "started_at": "2026-10-17T14:00:00.000Z",
+    "source": "fastf1",
+    "drivers": [
+      {
+        "driver_number": 44,
+        "code": "HAM",
+        "full_name": "Lewis Hamilton",
+        "team": "Ferrari"
+      }
+    ]
+  }
+}
+```
+
+`session_type` is one of `FP1`, `FP2`, `FP3`, `Q`, `SQ`, `R`.
+
+The driver roster arrives here rather than being inferred from timing
+updates, because `timing_records.driver_id` is a foreign key — the
+`drivers` rows have to exist before the first timing row can be
+written.
+
+**A `timing_update` received before a `session_start` is a protocol
+error.** The backend rejects it and logs to `ingest_events`; it does
+not guess a session.
+
+### `timing_update`
+
+The high-volume message. One per timing observation for one driver.
+
+```json
+{
+  "v": 1,
+  "type": "timing_update",
+  "seq": 1482,
+  "sent_at": "2026-10-17T14:22:31.442Z",
+  "payload": {
+    "driver_number": 44,
+    "recorded_at": "2026-10-17T14:22:31.201Z",
+    "lap_number": 32,
+    "position": 4,
+    "sector": 2,
+    "sector_time_ms": 28431,
+    "lap_time_ms": null,
+    "gap_to_leader_ms": 11204,
+    "compound": "MEDIUM",
+    "tyre_age_laps": 14,
+    "pit_in": false,
+    "pit_out": false
+  }
+}
+```
+
+| Field | Type | Required | Maps to |
+|---|---|---|---|
+| `driver_number` | integer | yes | resolved to `timing_records.driver_id` |
+| `recorded_at` | string | yes | `timing_records.recorded_at` |
+| `lap_number` | integer \| null | yes | `lap_number` |
+| `position` | integer \| null | yes | `position` |
+| `sector` | integer \| null | yes | `sector` |
+| `sector_time_ms` | integer \| null | yes | `sector_time_ms` |
+| `lap_time_ms` | integer \| null | yes | `lap_time_ms` |
+| `gap_to_leader_ms` | integer \| null | yes | `gap_to_leader_ms` |
+| `compound` | string \| null | yes | `compound` |
+| `tyre_age_laps` | integer \| null | yes | `tyre_age_laps` |
+| `pit_in` | boolean | yes | `pit_in` |
+| `pit_out` | boolean | yes | `pit_out` |
+
+**[decision] Durations are integer milliseconds, never floats.** FastF1
+hands back `timedelta` objects, and the obvious move is to emit seconds
+as a float. Two reasons not to. First, the database columns are
+`INTEGER` — a float would be converted somewhere, and "somewhere" is
+where rounding bugs live. Second, floats make equality and comparison
+unreliable in exactly the code that decides whether one strategy beats
+another by a tenth. Integer milliseconds are exact, and a millisecond
+is finer than the timing resolution we actually get.
+
+**[decision] Nullable fields are present-and-null, never omitted.** A
+sector update has no lap time yet; that field is `null`, not missing.
+This maps to `Option<T>` in Rust and means `serde` rejects a message
+that forgot a field instead of silently filling in `None`. A missing
+field is a bug in the sender; a `null` is a real absence. The contract
+can tell them apart only if we are strict about it.
+
+**[decision] `driver_number`, not an internal id.** Python has no
+knowledge of our database. It sends the number on the car; the backend
+resolves it against the `drivers` rows it created from
+`session_start`. An unknown `driver_number` is a protocol error, not a
+reason to create a driver row on the fly.
+
+### `heartbeat`
+
+Sent every 5 seconds when no `timing_update` has gone out in that
+window. Empty payload.
+
+```json
+{ "v": 1, "type": "heartbeat", "seq": 1483, "sent_at": "2026-10-17T14:22:36.000Z", "payload": {} }
+```
+
+**[decision] Why a heartbeat at all.** WebSocket connections die
+quietly — a dropped network, a sleeping laptop, a proxy timing out an
+idle socket. Without a heartbeat, a dead connection and a safety-car
+period with no sector times look identical to the backend, and the
+dashboard would keep showing stale predictions as though they were
+current. The heartbeat is what makes "connection is alive" a fact the
+backend can assert rather than assume, and it is what `#status` on the
+frontend ultimately reflects.
+
+---
+
+## Acknowledgement
+
+The backend replies to each message:
+
+```json
+{ "v": 1, "type": "ack", "seq": 1482 }
+```
+
+or, on rejection:
+
+```json
+{ "v": 1, "type": "nack", "seq": 1482, "reason": "unknown_driver_number" }
+```
+
+`reason` is one of: `unsupported_version`, `malformed`,
+`unknown_message_type`, `session_not_started`, `unknown_driver_number`,
+`failed_validation`.
+
+**A `nack` does not close the socket.** The backend logs the rejection
+to `ingest_events` and carries on with the next message. One bad
+record must not take down ingestion — that is the "graceful fallback on
+bad data, no crashes" Core requirement stated at the protocol level.
+
+---
+
+## Who validates what
+
+`CONVENTIONS.md` says validation lives in `race_state`, and
+`ARCHITECTURE.md` says ingestion does first-pass validation. Those are
+not in conflict, but the boundary has to be written down or two people
+will implement the same check twice and disagree about which one is
+authoritative.
+
+**Python (`ingestion/src/Ingestion/sanitize.py`) owns shape.** Is this
+field present, is it the right type, does the enum value exist, is the
+timestamp parseable, does the `timedelta` convert to a non-negative
+integer. Anything Python cannot turn into a well-formed message is
+dropped at the source and logged there — it never reaches the wire.
+
+**Rust (`backend/src/race_state/validation.rs`) owns plausibility.** Is
+this position already held by another car, is this lap time physically
+possible for this circuit, did this driver's lap number go backwards,
+are two cars tied for a position. These need race state to answer, and
+Python does not have race state.
+
+The line: **if answering the question requires knowing anything about
+other drivers or earlier messages, it is Rust's job.** If it can be
+answered by looking at the single message in isolation, it is Python's.
+
+The database `CHECK` constraints are a third layer and a backstop, not
+a replacement for either — they catch the case where something writes
+on a path we did not anticipate.
+
+---
+
+## Versioning
+
+`v` is incremented for any change that would break an existing reader:
+removing a field, changing a type, changing the meaning of a value.
+Adding a new optional field or a new `type` does not bump it.
+
+On an unknown `v`, the backend `nack`s with `unsupported_version` and
+closes the socket. Failing loudly on a version mismatch is better than
+a backend that silently misreads a field it thinks it understands.
+
+---
+
+## Open questions
+
+**[open question]** The backend currently binds `0.0.0.0:3369`
+(`backend/src/main.rs`) while `docker/docker-compose.yml` sets
+`BIND_ADDR: 0.0.0.0:8080` and points ingestion at port 8080. One of
+these has to change before anything connects. This document assumes
+3369 until the group picks.
+
+**[open question]** `backend/Cargo.toml` has no `serde` or
+`serde_json`. Both are needed to implement this contract.
+
+**[open question]** `ARCHITECTURE.md` places the API/WebSocket server
+in `backend/src/api/`, which does not exist yet. Does the `/ingest`
+endpoint live there, or in `race_state/handler.rs` as the current
+scaffold implies? This decides who owns the file.
+
+**[open question]** Replay and backlog on reconnect are Stretch, not
+Core. `seq` is specified now so that the backlog work has something to
+build on, but nothing in this version of the contract requires the
+backend to request missed messages.
