@@ -1,5 +1,6 @@
 mod race_state;
 mod simulation;
+mod db_writer;
 
 use axum::{
     Router,
