@@ -65,6 +65,19 @@ that code goes when someone writes it. Everything else is on disk today.
 │   └── verify_schema.sql            # schema + constraint check — see
 │                                    #   "Running the database" below
 │
+├── contracts/                       # the Python ↔ Rust wire format. Owned
+│   │                                #   jointly — a change here is a change
+│   │                                #   to DATA_CONTRACT.md, reviewed by
+│   │                                #   both service owners.
+│   ├── race_update.schema.json      # the schema both sides are written
+│   │                                #   against
+│   ├── validate_contract.py         # 17 accept/reject checks. Run before
+│   │                                #   merging any change to the schema.
+│   └── examples/                    # one valid message per type
+│       ├── session_start.json
+│       ├── timing_update.json
+│       └── heartbeat.json
+│
 ├── docker/                          # all container config lives here, and
 │   │                                #   compose runs from here
 │   ├── docker-compose.yml           # wires up all containers
@@ -83,6 +96,8 @@ that code goes when someone writes it. Everything else is on disk today.
 ├── Project-Manual/                  # team process docs
 │   ├── ARCHITECTURE.md              # this file
 │   ├── CONVENTIONS.md               # code conventions, layer boundaries
+│   ├── DATA_CONTRACT.md             # Python → Rust wire format, and who
+│   │                                #   validates what
 │   ├── AI_POLICY.md                 # where AI tooling is and isn't allowed
 │   └── CITATIONS.md                 # how to cite and write up sources
 │
@@ -282,6 +297,8 @@ as-is, which is what the fully-qualified image names are for.
 | Anything that reads FastF1 directly | `ingestion/` — nowhere else should import FastF1 |
 | A new DB table/column | `migrations/`, and update `backend/src/db_writer/` to match |
 | A new WebSocket message type (frontend ↔ backend) | Define it in `backend/src/api/`, consume it in `frontend/src/ws_client.rs` |
+| A new field or message type on the wire (ingestion → backend) | `contracts/race_update.schema.json` and `Project-Manual/DATA_CONTRACT.md` **first**, then both sides. Run `contracts/validate_contract.py` before merging. |
+| A shape check on one incoming message in isolation (type, enum, parseable timestamp) | `ingestion/src/Ingestion/sanitize.py` — see "Who validates what" in DATA_CONTRACT.md |
 | Fault-injection / adversarial model generation (Epoch 3 harness) | A new top-level `testing/` or `harness/` directory — not inside `backend/`, since it's a dev/test tool, not shipped code |
 
 ---

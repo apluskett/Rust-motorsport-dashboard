@@ -1,5 +1,6 @@
 mod race_state;
 mod simulation;
+mod db_writer;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;

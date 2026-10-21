@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "session_start",
+  "seq": 0,
+  "sent_at": "2026-10-17T14:00:00.000Z",
+  "payload": {
+    "season": 2026,
+    "event_name": "Bahrain Grand Prix",
+    "session_type": "R",
+    "circuit": "Bahrain International Circuit",
+    "started_at": "2026-10-17T14:00:00.000Z",
+    "source": "fastf1",
+    "drivers": [
+      { "driver_number": 44, "code": "HAM", "full_name": "Lewis Hamilton", "team": "Ferrari" },
+      { "driver_number": 1, "code": "VER", "full_name": "Max Verstappen", "team": "Red Bull" }
+    ]
+  }
+}

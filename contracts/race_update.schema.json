@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/apluskett/Rust-motorsport-dashboard/contracts/race_update.schema.json",
+  "title": "Ingestion to backend message",
+  "description": "Wire format from the Python ingestion service to the Rust backend. See Project-Manual/DATA_CONTRACT.md.",
+  "type": "object",
+  "required": ["v", "type", "seq", "sent_at", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "type": {
+      "type": "string",
+      "enum": ["session_start", "timing_update", "heartbeat"]
+    },
+    "seq": { "type": "integer", "minimum": 0 },
+    "sent_at": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "session_start" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/sessionStart" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "timing_update" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/timingUpdate" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "heartbeat" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/heartbeat" } } }
+    }
+  ],
+  "$defs": {
+    "sessionStart": {
+      "type": "object",
+      "required": ["season", "event_name", "session_type", "source", "drivers"],
+      "additionalProperties": false,
+      "properties": {
+        "season": { "type": "integer", "minimum": 1950, "maximum": 2100 },
+        "event_name": { "type": "string", "minLength": 1 },
+        "session_type": {
+          "type": "string",
+          "enum": ["FP1", "FP2", "FP3", "Q", "SQ", "R"]
+        },
+        "circuit": { "type": ["string", "null"] },
+        "started_at": { "type": ["string", "null"], "format": "date-time" },
+        "source": { "type": "string", "minLength": 1 },
+        "drivers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/driver" }
+        }
+      }
+    },
+
+    "driver": {
+      "type": "object",
+      "required": ["driver_number"],
+      "additionalProperties": false,
+      "properties": {
+        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
+        "code": { "type": ["string", "null"], "maxLength": 5 },
+        "full_name": { "type": ["string", "null"] },
+        "team": { "type": ["string", "null"] }
+      }
+    },
+
+    "timingUpdate": {
+      "type": "object",
+      "required": [
+        "driver_number",
+        "recorded_at",
+        "lap_number",
+        "position",
+        "sector",
+        "sector_time_ms",
+        "lap_time_ms",
+        "gap_to_leader_ms",
+        "compound",
+        "tyre_age_laps",
+        "pit_in",
+        "pit_out"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "lap_number": { "type": ["integer", "null"], "minimum": 0 },
+        "position": { "type": ["integer", "null"], "minimum": 1, "maximum": 40 },
+        "sector": { "type": ["integer", "null"], "minimum": 1, "maximum": 3 },
+        "sector_time_ms": { "type": ["integer", "null"], "exclusiveMinimum": 0 },
+        "lap_time_ms": { "type": ["integer", "null"], "exclusiveMinimum": 0 },
+        "gap_to_leader_ms": { "type": ["integer", "null"] },
+        "compound": {
+          "type": ["string", "null"],
+          "enum": ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET", "UNKNOWN", null]
+        },
+        "tyre_age_laps": { "type": ["integer", "null"], "minimum": 0 },
+        "pit_in": { "type": "boolean" },
+        "pit_out": { "type": "boolean" }
+      }
+    },
+
+    "heartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  }
+}
