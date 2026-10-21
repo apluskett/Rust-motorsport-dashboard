@@ -84,6 +84,7 @@ def main():
         ("unknown contract version", with_envelope(timing_update, v=2), False),
         ("unknown message type", with_envelope(timing_update, type="telemetry"), False),
         ("negative seq", with_envelope(timing_update, seq=-1), False),
+        ("seq of zero", with_envelope(timing_update, seq=0), False),
         ("invalid session_type", with_payload(session_start, session_type="FP4"), False),
         ("empty driver roster", with_payload(session_start, drivers=[]), False),
     ]
