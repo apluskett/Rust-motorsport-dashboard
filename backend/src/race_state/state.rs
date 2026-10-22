@@ -1,6 +1,7 @@
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RaceState {
     pub driver_number: u32,
     pub recorded_at: String,
@@ -15,7 +16,9 @@ pub struct RaceState {
     pub pit_in: bool,
     pub pit_out: bool,
 }
+
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RaceMessage {
     pub v: u32,
     #[serde(rename = "type")]
@@ -24,6 +27,28 @@ pub struct RaceMessage {
     pub sent_at: String,
     pub payload: serde_json::Value,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStart {
+    pub season: u32,
+    pub event_name: String,
+    pub session_type: String,
+    pub circuit: Option<String>,
+    pub started_at: Option<String>,
+    pub source: String,
+    pub drivers: Vec<SessionDriver>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDriver {
+    pub driver_number: u32,
+    pub code: Option<String>,
+    pub full_name: Option<String>,
+    pub team: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,20 +76,71 @@ mod tests {
             }
         }"#;
 
-        let message: RaceMessage =
-            serde_json::from_str(json).expect("Failed to parse message");
+        let message: RaceMessage = serde_json::from_str(json).expect("Failed to parse message");
 
         assert_eq!(message.v, 1);
         assert_eq!(message.message_type, "timing_update");
         assert_eq!(message.seq, 1482);
 
         let state: RaceState =
-            serde_json::from_value(message.payload)
-                .expect("Failed to parse timing payload");
+            serde_json::from_value(message.payload).expect("Failed to parse timing payload");
 
         assert_eq!(state.driver_number, 44);
         assert_eq!(state.lap_number, Some(32));
         assert_eq!(state.position, Some(4));
         assert_eq!(state.lap_time_ms, None);
+    }
+
+    #[test]
+    fn test_session_start_json() {
+        let json = r#"{
+            "season": 2026,
+            "event_name": "United States Grand Prix",
+            "session_type": "R",
+            "circuit": null,
+            "started_at": null,
+            "source": "test",
+            "drivers": [
+                {
+                    "driver_number": 44,
+                    "code": "HAM",
+                    "full_name": "Lewis Hamilton",
+                    "team": "Ferrari"
+                },
+                {
+                    "driver_number": 1,
+                    "code": "VER",
+                    "full_name": "Max Verstappen",
+                    "team": "Red Bull Racing"
+                }
+            ]
+        }"#;
+
+        let session: SessionStart =
+            serde_json::from_str(json).expect("Failed to parse session_start payload");
+
+        assert_eq!(session.season, 2026);
+        assert_eq!(session.event_name, "United States Grand Prix");
+        assert_eq!(session.circuit, None);
+        assert_eq!(session.started_at, None);
+        assert_eq!(session.drivers.len(), 2);
+        assert_eq!(session.drivers[0].driver_number, 44);
+        assert_eq!(session.drivers[0].code.as_deref(), Some("HAM"));
+    }
+
+    #[test]
+    fn test_session_start_rejects_unknown_fields() {
+        let json = r#"{
+            "season": 2026,
+            "event_name": "Test Grand Prix",
+            "session_type": "R",
+            "circuit": null,
+            "started_at": null,
+            "source": "test",
+            "drivers": [],
+            "evnet_name": "Typo"
+        }"#;
+
+        assert!(serde_json::from_str::<SessionStart>(json).is_err());
     }
 }

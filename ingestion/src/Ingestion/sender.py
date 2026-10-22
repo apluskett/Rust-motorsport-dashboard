@@ -4,16 +4,18 @@ from pathlib import Path
 
 import websockets
 
-MESSAGE = Path(__file__).parents[3] / "contracts" / "examples" / "timing_update.json"
+EXAMPLES = Path(__file__).parents[3] / "contracts" / "examples"
+SESSION = EXAMPLES / "session_start.json"
+TIMING = EXAMPLES / "timing_update.json"
 
 
 async def main():
-    payload = json.loads(MESSAGE.read_text())
-    payload["seq"] = "hello"
     async with websockets.connect("ws://localhost:3369/ingest") as ws:
-        await ws.send(json.dumps(payload))
-        reply = await ws.recv()
-        print("server said:", reply)
+        for path in (SESSION, TIMING):
+            message = json.loads(path.read_text())
+            await ws.send(json.dumps(message))
+            print(f"{path.name} -> {await ws.recv()}")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

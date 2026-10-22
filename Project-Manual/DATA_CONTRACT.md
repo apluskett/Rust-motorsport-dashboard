@@ -225,7 +225,7 @@ or, on rejection:
 
 `reason` is one of: `unsupported_version`, `malformed`,
 `unknown_message_type`, `session_not_started`, `unknown_driver_number`,
-`failed_validation`.
+`failed_validation`, `database_error`.
 
 A nack for a message whose envelope could not be parsed carries
 `seq: 0`, since no sequence number is recoverable from it. Valid
