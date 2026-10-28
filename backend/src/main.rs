@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod db_writer;
 mod race_state;
 mod simulation;

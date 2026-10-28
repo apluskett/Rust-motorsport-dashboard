@@ -1,0 +1,37 @@
+# What never gets sent to the Docker build daemon.
+#
+# This matters for more than build speed. `ingestion/.venv` is a Windows
+# virtualenv with Windows paths baked into it — copying that into a Linux
+# image would overwrite the venv built inside the container and break it
+# in a confusing way. `backend/target` is gigabytes of host-built
+# artifacts that the container rebuilds from scratch anyway.
+
+.git/
+.gitattributes
+
+# Rust build output — rebuilt inside the image.
+**/target/
+
+# Python virtualenvs and caches — host-specific, must not leak in.
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.ruff_cache/
+**/.pytest_cache/
+**/.mypy_cache/
+
+# Secrets. Compose injects these at run time; they do not belong in a layer.
+**/.env
+
+# OneDrive conflict copies.
+*-BussyBox2*
+
+# Docs and dev tooling the services never read at run time.
+Project-Manual/
+scripts/
+*.md
+.vscode/
+.idea/
+.zed/
+
+node_modules/
