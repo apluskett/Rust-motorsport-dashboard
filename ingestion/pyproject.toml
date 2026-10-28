@@ -2,14 +2,7 @@
 name = "ingestion"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
-dependencies = [
-    "fastf1>=3.8.2",
-    "signalrcore>=1.0.2",
-    "websockets>=15.0.1",
-]
+dependencies = ["fastf1>=3.8.2", "signalrcore>=1.0.2", "websockets>=15.0.1"]
 
 [dependency-groups]
-dev = [
-    "ruff>=0.17.1",
-]
-
+dev = ["ruff>=0.17.1"]

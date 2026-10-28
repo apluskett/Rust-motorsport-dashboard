@@ -1,7 +1,7 @@
 {
   "v": 1,
   "type": "session_start",
-  "seq": 0,
+  "seq": 1,
   "sent_at": "2026-10-17T14:00:00.000Z",
   "payload": {
     "season": 2026,

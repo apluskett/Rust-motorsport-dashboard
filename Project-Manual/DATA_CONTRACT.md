@@ -59,7 +59,7 @@ Every message is a JSON object with a `type` discriminator:
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
 | `type` | string | `session_start`, `timing_update`, or `heartbeat`. |
-| `seq` | integer | Monotonic, starts at 0 on each new connection. |
+| `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
 
@@ -93,7 +93,7 @@ belongs to.
 {
   "v": 1,
   "type": "session_start",
-  "seq": 0,
+  "seq": 1,
   "sent_at": "2026-10-17T14:00:00.000Z",
   "payload": {
     "season": 2026,
@@ -225,7 +225,11 @@ or, on rejection:
 
 `reason` is one of: `unsupported_version`, `malformed`,
 `unknown_message_type`, `session_not_started`, `unknown_driver_number`,
-`failed_validation`.
+`failed_validation`, `database_error`.
+
+A nack for a message whose envelope could not be parsed carries
+`seq: 0`, since no sequence number is recoverable from it. Valid
+sequences start at 1, so `0` is unambiguous.
 
 **A `nack` does not close the socket.** The backend logs the rejection
 to `ingest_events` and carries on with the next message. One bad

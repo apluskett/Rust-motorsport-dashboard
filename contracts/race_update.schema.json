@@ -12,7 +12,7 @@
       "type": "string",
       "enum": ["session_start", "timing_update", "heartbeat"]
     },
-    "seq": { "type": "integer", "minimum": 0 },
+    "seq": { "type": "integer", "minimum": 1 },
     "sent_at": { "type": "string", "format": "date-time" },
     "payload": { "type": "object" }
   },

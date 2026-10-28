@@ -1,22 +1,433 @@
+mod db_writer;
 mod race_state;
 mod simulation;
-mod db_writer;
+
+use crate::race_state::state::{RaceMessage, RaceState, SessionStart};
 
 use axum::{
     Router,
-    routing::{get /*post*/},
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::Response,
+    routing::get,
 };
+use serde::Serialize;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+
+#[derive(Serialize)]
+struct RaceResponse {
+    v: u32,
+
+    #[serde(rename = "type")]
+    message_type: String,
+
+    seq: u64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl RaceResponse {
+    fn ack(seq: u64) -> Self {
+        Self {
+            v: 1,
+            message_type: "ack".to_string(),
+            seq,
+            reason: None,
+        }
+    }
+
+    fn nack(seq: u64, reason: &str) -> Self {
+        Self {
+            v: 1,
+            message_type: "nack".to_string(),
+            seq,
+            reason: Some(reason.to_string()),
+        }
+    }
+}
+
+async fn send_response(socket: &mut WebSocket, response: RaceResponse) -> bool {
+    let json = match serde_json::to_string(&response) {
+        Ok(json) => json,
+        Err(error) => {
+            eprintln!("Failed to serialize response: {error}");
+            return false;
+        }
+    };
+
+    match socket.send(Message::Text(json.into())).await {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Failed to send WebSocket response: {error}");
+            false
+        }
+    }
+}
+
+async fn health_handler() -> &'static str {
+    "OK"
+}
+
+async fn ingest_handler(ws: WebSocketUpgrade, State(pool): State<PgPool>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, pool))
+}
+
+async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
+    let mut session_id: Option<i64> = None;
+
+    println!("WebSocket client connected");
+
+    while let Some(result) = socket.recv().await {
+        match result {
+            Ok(Message::Text(text)) => {
+                let message: RaceMessage = match serde_json::from_str(text.as_str()) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        eprintln!("Malformed message envelope: {error}");
+
+                        // Sequence 0 means the original sequence
+                        // could not be recovered from the message.
+                        if !send_response(&mut socket, RaceResponse::nack(0, "malformed")).await {
+                            break;
+                        }
+
+                        continue;
+                    }
+                };
+
+                let seq = message.seq;
+
+                if message.v != 1 {
+                    eprintln!("Unsupported protocol version {} for seq {}", message.v, seq);
+
+                    let _ =
+                        send_response(&mut socket, RaceResponse::nack(seq, "unsupported_version"))
+                            .await;
+
+                    break;
+                }
+
+                println!("Received message seq={} type={}", seq, message.message_type);
+
+                match message.message_type.as_str() {
+                    "timing_update" => {
+                        // A timing update requires a session to have started first.
+                        let current_session_id = match session_id {
+                            Some(id) => id,
+                            None => {
+                                if !send_response(
+                                    &mut socket,
+                                    RaceResponse::nack(seq, "session_not_started"),
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        // Preserve the original JSON for the database writer.
+                        let payload_json = message.payload.clone();
+
+                        let race_state: RaceState = match serde_json::from_value(message.payload) {
+                            Ok(state) => state,
+                            Err(error) => {
+                                eprintln!("Malformed timing_update payload for seq {seq}: {error}");
+
+                                if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        // Validate through the public handler intended for this purpose.
+                        let race_state =
+                            match crate::race_state::handler::handle_race_state(race_state).await {
+                                Ok(state) => state,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Timing update validation failed for seq {seq}: {error}"
+                                    );
+
+                                    if !send_response(
+                                        &mut socket,
+                                        RaceResponse::nack(seq, "failed_validation"),
+                                    )
+                                    .await
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+
+                        let lap: i16 = race_state
+                            .lap_number
+                            .and_then(|n| i16::try_from(n).ok())
+                            .unwrap_or(0);
+
+                        // Persist the validated timing update.
+                        if let Err(error) = db_writer::write_race_state(
+                            &pool,
+                            current_session_id,
+                            lap,
+                            payload_json,
+                        )
+                        .await
+                        {
+                            eprintln!("Failed to persist timing update for seq {seq}: {error}");
+
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "database_error"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        println!(
+                            "Persisted timing update: session_id={}, driver_number={}, position={}",
+                            current_session_id,
+                            race_state.driver_number,
+                            race_state.position.unwrap_or(0)
+                        );
+                    }
+
+                    "session_start" => {
+                        let start: SessionStart = match serde_json::from_value(message.payload) {
+                            Ok(start) => start,
+                            Err(error) => {
+                                eprintln!("Malformed session_start payload for seq {seq}: {error}");
+                                if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        let season: i16 = match i16::try_from(start.season) {
+                            Ok(value) => value,
+                            Err(_) => {
+                                eprintln!("Season {} does not fit SMALLINT", start.season);
+                                if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        let mut tx = match pool.begin().await {
+                            Ok(tx) => tx,
+                            Err(error) => {
+                                eprintln!("Failed to begin transaction: {error}");
+                                if !send_response(
+                                    &mut socket,
+                                    RaceResponse::nack(seq, "database_error"),
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        // FIX: ::timestamptz cast, and ON CONFLICT so a reconnect
+                        // re-uses the session instead of hitting the unique constraint.
+                        let new_session_id: i64 = match sqlx::query_scalar(
+                            r#"
+        INSERT INTO sessions
+            (season, event_name, session_type, circuit, started_at, source)
+        VALUES ($1, $2, $3, $4, $5::timestamptz, $6)
+        ON CONFLICT (season, event_name, session_type)
+            DO UPDATE SET source = EXCLUDED.source
+        RETURNING id
+        "#,
+                        )
+                        .bind(season)
+                        .bind(&start.event_name)
+                        .bind(&start.session_type)
+                        .bind(&start.circuit)
+                        .bind(&start.started_at)
+                        .bind(&start.source)
+                        .fetch_one(&mut *tx)
+                        .await
+                        {
+                            Ok(id) => id,
+                            Err(error) => {
+                                eprintln!("Failed to insert session: {error}");
+                                if !send_response(
+                                    &mut socket,
+                                    RaceResponse::nack(seq, "database_error"),
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+
+                        let mut driver_insert_failed = false;
+
+                        for driver in &start.drivers {
+                            let driver_number: i16 = match i16::try_from(driver.driver_number) {
+                                Ok(value) => value,
+                                Err(_) => {
+                                    eprintln!(
+                                        "Driver number {} does not fit SMALLINT",
+                                        driver.driver_number
+                                    );
+                                    driver_insert_failed = true;
+                                    break;
+                                }
+                            };
+
+                            // FIX: ON CONFLICT here too, same reconnect reason.
+                            if let Err(error) = sqlx::query(
+                                r#"
+            INSERT INTO drivers (session_id, driver_number, code, full_name, team)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (session_id, driver_number)
+                DO UPDATE SET code = EXCLUDED.code,
+                              full_name = EXCLUDED.full_name,
+                              team = EXCLUDED.team
+            "#,
+                            )
+                            .bind(new_session_id)
+                            .bind(driver_number)
+                            .bind(&driver.code)
+                            .bind(&driver.full_name)
+                            .bind(&driver.team)
+                            .execute(&mut *tx)
+                            .await
+                            {
+                                eprintln!("Failed to insert driver: {error}");
+                                driver_insert_failed = true;
+                                break;
+                            }
+                        }
+
+                        if driver_insert_failed {
+                            let _ = tx.rollback().await;
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "database_error"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        if let Err(error) = tx.commit().await {
+                            eprintln!("Failed to commit session: {error}");
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "database_error"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        session_id = Some(new_session_id);
+                        println!(
+                            "Started session {} with {} drivers",
+                            new_session_id,
+                            start.drivers.len()
+                        );
+                    }
+
+                    "heartbeat" => {}
+
+                    unknown_type => {
+                        eprintln!("Unknown message type '{}' for seq {}", unknown_type, seq);
+
+                        if !send_response(
+                            &mut socket,
+                            RaceResponse::nack(seq, "unknown_message_type"),
+                        )
+                        .await
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+
+                // ACK supported messages that pass validation.
+                if !send_response(&mut socket, RaceResponse::ack(seq)).await {
+                    break;
+                }
+            }
+
+            Ok(Message::Close(_)) => {
+                println!("WebSocket client disconnected");
+                break;
+            }
+
+            Ok(_) => {
+                // Ignore binary, ping, and pong frames here.
+            }
+
+            Err(error) => {
+                eprintln!("WebSocket receive error: {error}");
+                break;
+            }
+        }
+    }
+
+    println!("WebSocket connection closed");
+}
 
 #[tokio::main]
 async fn main() {
-    // sets the app and listener to listen on port 3369
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3369").await.unwrap();
-    let app = Router::new().route("/health", get(service_health_check));
+    // Load variables from backend/.env if the file exists.
+    // Environment variables already provided by the shell are retained.
+    dotenvy::dotenv().ok();
 
-    // starts the server
-    axum::serve(listener, app).await.unwrap();
-}
+    let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
 
-async fn service_health_check() -> &'static str {
-    "OK"
+    // Connect before building or serving the application.
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&database_url)
+        .await
+        .expect("Failed to connect to PostgreSQL");
+
+    println!("Connected to PostgreSQL");
+
+    let app = Router::new()
+        .route("/health", get(health_handler))
+        .route("/ingest", get(ingest_handler))
+        .with_state(pool);
+
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3369")
+        .await
+        .expect("Failed to bind to 0.0.0.0:3369");
+
+    println!("Server listening on 0.0.0.0:3369");
+
+    axum::serve(listener, app)
+        .await
+        .expect("Axum server failed");
 }
