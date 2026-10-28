@@ -3,6 +3,8 @@
 **/target/
 Cargo.lock.bak
 *.pdb
+#debug files
+*.jsonl
 
 # ===== Python =====
 __pycache__/
@@ -19,6 +21,8 @@ venv/
 dist/
 build/
 uv.lock.bak
+#debug files
+*.jsonl
 
 # ===== htmx / frontend assets =====
 node_modules/
