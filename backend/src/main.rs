@@ -421,11 +421,13 @@ async fn main() {
         .route("/ingest", get(ingest_handler))
         .with_state(pool);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3369")
-        .await
-        .expect("Failed to bind to 0.0.0.0:3369");
+    let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
 
-    println!("Server listening on 0.0.0.0:3369");
+    let listener = tokio::net::TcpListener::bind(&bind_addr)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to bind to {bind_addr}: {e}"));
+
+    println!("Server listening on {bind_addr}");
 
     axum::serve(listener, app)
         .await

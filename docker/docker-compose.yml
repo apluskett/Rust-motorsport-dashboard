@@ -2,8 +2,12 @@
 # db, backend, frontend, ingestion.
 #
 # Run from the repo root:
-#   docker compose -f docker/docker-compose.yml up -d db
-#   docker compose -f docker/docker-compose.yml --profile full up -d
+#   docker compose -f docker/docker-compose.yml up --build
+#
+# That starts db, backend and ingestion. The frontend sits behind a
+# profile because frontend/ does not exist yet — it joins the default set
+# the moment there is code and a Dockerfile for it:
+#   docker compose -f docker/docker-compose.yml --profile frontend up --build
 #
 # Build contexts are `..` (the repo root) so each Dockerfile can COPY from
 # any crate. Image references are fully qualified (docker.io/library/...)
@@ -49,8 +53,6 @@ services:
 
   backend:
     # Rust Back End box: race_state, simulation, db_writer, api.
-    # backend.Dockerfile should build FROM docker.io/library/ubuntu:24.04 so
-    # the application container matches the platform claimed in the spec.
     build:
       context: ..
       dockerfile: docker/backend.Dockerfile
@@ -62,30 +64,42 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-msd}:${POSTGRES_PASSWORD:-msd_dev_password}@db:5432/${POSTGRES_DB:-motorsport}
       RUST_LOG: ${RUST_LOG:-info}
-      BIND_ADDR: 0.0.0.0:8080
+      BIND_ADDR: 0.0.0.0:3369
     ports:
-      - "${BACKEND_PORT:-8080}:8080"
-    profiles: ["full"]
+      - "${BACKEND_PORT:-3369}:3369"
+    healthcheck:
+      # The /health route. depends_on alone only waits for a container to
+      # START, not to be ready — without this, ingestion races the backend
+      # and fails to connect on a cold boot.
+      test: ["CMD", "curl", "-fsS", "http://localhost:3369/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
 
   frontend:
     # Rust Front End box. Talks to backend's API/WebSocket server only —
     # never to the db service, per "What NOT to do" in ARCHITECTURE.md.
     # Deliberately has no depends_on db.
+    #
+    # Behind a profile until frontend/ and docker/frontend.Dockerfile
+    # exist. Remove the profile line to bring it into the default set.
     build:
       context: ..
       dockerfile: docker/frontend.Dockerfile
     container_name: msd-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
-      BACKEND_WS_URL: ws://backend:8080/ws
-      BACKEND_HTTP_URL: http://backend:8080
+      BACKEND_WS_URL: ws://backend:3369/ws
+      BACKEND_HTTP_URL: http://backend:3369
       RUST_LOG: ${RUST_LOG:-info}
       BIND_ADDR: 0.0.0.0:3000
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
-    profiles: ["full"]
+    profiles: ["frontend"]
 
   ingestion:
     # Python live motorsport race data server. Only place in the repo that
@@ -94,15 +108,18 @@ services:
       context: ..
       dockerfile: docker/ingestion.Dockerfile
     container_name: msd-ingestion
-    restart: unless-stopped
+    # sender.py sends two messages and exits. `unless-stopped` would
+    # restart it forever in a loop. Revisit when ingestion becomes a
+    # long-running service rather than a one-shot sender.
+    restart: "no"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
-      BACKEND_WS_URL: ws://backend:8080/ingest
+      BACKEND_WS_URL: ws://backend:3369/ingest
       FASTF1_CACHE: /cache
     volumes:
       - fastf1cache:/cache
-    profiles: ["full"]
 
 volumes:
   pgdata:
