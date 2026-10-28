@@ -11,8 +11,14 @@ FROM docker.io/library/rust:1-slim-bookworm AS builder
 
 # native-tls (pulled in via ort's downloader) links against system OpenSSL
 # on Linux, so the builder needs pkg-config and the dev headers.
+#
+# g++ is here because the ort crate links against ONNX Runtime, which is
+# C++. The slim Rust image ships cc but no libstdc++ development files, so
+# without g++ the link step fails with "unable to find library -lstdc++"
+# after a full successful compile — a confusing place to find out.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        g++ \
         pkg-config \
         libssl-dev \
         ca-certificates \
