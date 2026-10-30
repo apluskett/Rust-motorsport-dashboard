@@ -4,7 +4,8 @@ import time
 import zlib
 
 import requests
-from fastf1.internals.f1auth import get_auth_token
+from fastf1.exceptions import F1AuthError
+from fastf1.internals.f1account import get_token
 from sanitize import validate_lap_record
 from signalrcore.hub_connection_builder import HubConnectionBuilder
 
@@ -83,7 +84,12 @@ def get_f1_connection():
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
 
-    token = get_auth_token()
+    try:
+        token = get_token().value
+    except F1AuthError as exc:
+        logger.warning(f"F1 auth failed, connectiong without auth: {exc}")
+        token = None
+
     if token:
         session.headers.update({"Authorization": f"Bearer {token}"})
 
@@ -106,7 +112,7 @@ def get_f1_connection():
             "https://livetiming.formula1.com/signalrcore",
             options={
                 "headers": headers_dict,
-                "access_token_factory": (lambda: token) if token else None,
+                "access_token_factory": (lambda: get_token().value) if token else None,
             },
         )
         .with_automatic_reconnect(

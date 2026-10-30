@@ -313,7 +313,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastf1", specifier = ">=3.8.2" },
+    { name = "fastf1", specifier = ">=3.9.0,<3.10" },
     { name = "signalrcore", specifier = ">=1.0.2" },
     { name = "websockets", specifier = ">=15.0.1" },
 ]
