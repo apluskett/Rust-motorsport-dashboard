@@ -54,3 +54,7 @@ Thumbs.db
 hello_test/
 *.log
 *.tmp
+
+# Raw F1 feed captures (large; replay data, not source)
+ingestion/captures/
+captures/

@@ -7,6 +7,7 @@ import time
 import zlib
 
 import requests
+from capture import CaptureWriter
 from fastf1.exceptions import F1AuthError
 from fastf1.internals.f1account import get_token
 from sanitize import validate_lap_record
@@ -75,6 +76,8 @@ logger = logging.getLogger(__name__)
 logging.getLogger("SignalRCoreClient").setLevel(logging.WARNING)
 
 stats = Stats()
+# Set in main(). None in tests and when CAPTURE=0.
+capture: CaptureWriter | None = None
 
 
 def _preview(obj, n: int = 120) -> str:
@@ -83,6 +86,13 @@ def _preview(obj, n: int = 120) -> str:
 
 
 def on_message(message):
+    """Handler for live "feed" frames: record raw, then process."""
+    if capture is not None and message:
+        capture.feed(message)  # raw, before any processing
+    process_message(message)
+
+
+def process_message(message):
     try:
         if not message or len(message) < 2:
             return
@@ -195,9 +205,12 @@ def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
 
     def on_subscribe_result(result):
         logger.info("Subscribe snapshot received, processing initial state...")
+        if capture is not None and result.result:
+            capture.snapshot(result.result)
         if result.result:
+            # Already captured as one "snapshot" line; don't record it again.
             for topic, payload in result.result.items():
-                on_message([topic, payload])
+                process_message([topic, payload])
 
     def on_open():
         logger.info("Connected! Subscribing to topics...")
@@ -255,6 +268,9 @@ def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
 
 
 def main():
+    global capture
+    if os.environ.get("CAPTURE", "1") != "0":
+        capture = CaptureWriter(os.environ.get("CAPTURE_DIR", "captures"))
     deadman = Deadman(timeout=DEADMAN_S)
     deadman.start()
     supervise(lambda: run_once(heartbeat=deadman.beat), heartbeat=deadman.beat)
