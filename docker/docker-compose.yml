@@ -120,6 +120,12 @@ services:
       FASTF1_CACHE: /cache
     volumes:
       - fastf1cache:/cache
+    # Docker's default json-file driver never rotates; cap ingestion's stdout logs.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   pgdata:

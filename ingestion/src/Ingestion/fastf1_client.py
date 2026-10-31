@@ -1,16 +1,44 @@
 import base64
 import logging
+import os
+import sys
+import threading
+import time
 import zlib
 
 import requests
 from fastf1.exceptions import F1AuthError
 from fastf1.internals.f1account import get_token
 from sanitize import validate_lap_record
+from signalr_hooks import observe_all_incoming, start_client_pings
 from signalrcore.hub_connection_builder import HubConnectionBuilder
-from supervisor import Activity, RunResult, stop_with_timeout, supervise, watch
+from supervisor import (
+    Activity,
+    Deadman,
+    RunResult,
+    Stats,
+    TimedOut,
+    format_summary,
+    run_with_timeout,
+    stop_with_timeout,
+    supervise,
+    watch,
+)
 
-# No data for this long => treat the connection as dead and rebuild it.
-STALE_AFTER_S = 60
+# --- Tunables -------------------------------------------------------------
+# Nothing at all from the server (data *or* pings) for this long => dead.
+# F1 pings about every 15 s, so 45 s is about three missed pings.
+STALE_AFTER_S = 45
+# Main loop made no progress for this long => exit and let Docker restart us.
+DEADMAN_S = 300
+SUMMARY_EVERY_S = 30
+# More threads than this means abandoned connections are piling up.
+MAX_THREADS = 200
+
+NEGOTIATE_TIMEOUT = (5, 15)  # (connect, read) seconds
+TOKEN_TIMEOUT_S = 30
+START_TIMEOUT_S = 30
+STOP_TIMEOUT_S = 5
 
 TOPICS = [
     "Heartbeat",
@@ -36,18 +64,22 @@ BASE_HEADERS = {
     "Accept-Encoding": "gzip, identity",
 }
 
-# --- Logging setup: console + file, both from one call ---
+# --- Logging: stdout only (Docker collects and rotates it) ----------------
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("session_log.jsonl"),
-    ],
+    handlers=[logging.StreamHandler(sys.stdout)],
 )
 logger = logging.getLogger(__name__)
 # signalrcore logs every ping at DEBUG, which buried the real error on 2026-10-31.
 logging.getLogger("SignalRCoreClient").setLevel(logging.WARNING)
+
+stats = Stats()
+
+
+def _preview(obj, n: int = 120) -> str:
+    text = str(obj)
+    return text if len(text) <= n else text[:n] + "..."
 
 
 def on_message(message):
@@ -56,6 +88,7 @@ def on_message(message):
             return
 
         topic, payload = message[0], message[1]
+        stats.topic(topic)
 
         if topic.endswith(".z"):
             try:
@@ -64,44 +97,50 @@ def on_message(message):
                     "utf-8"
                 )
                 logger.debug(f"[DECOMPRESSED] {topic}: {decompressed_text[:100]}...")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - a bad .z frame must not kill the handler
                 logger.error(f"Failed to decompress {topic}: {e}")
             return
 
-        logger.info(f"[data] {topic}: {payload}")
+        logger.debug(f"[data] {topic}: {_preview(payload)}")
 
         if topic == "TimingData":
             if validate_lap_record(payload):
                 forward_to_rust(payload)
             else:
-                logger.warning(f"[DROPPED] invalid record: {payload}")
+                logger.warning(f"[DROPPED] invalid record: {_preview(payload)}")
 
-    except Exception as e:
-        logger.error(f"Unexpected error handling message: {message!r} — {e}")
+    except Exception as e:  # noqa: BLE001 - the SignalR handler must never raise
+        logger.error(f"Unexpected error handling message: {_preview(message)} — {e}")
 
 
 def forward_to_rust(record: dict):
-    # TODO: replace with real transport once Zack's contract lands (HTTP POST? gRPC?)
-    logger.info(f"[VALID] would forward: {record}")
+    # TODO(phase 2): queue + worker thread + backend WebSocket. Must never block
+    # the SignalR thread, or the watchdog will see a healthy feed as dead.
+    logger.debug(f"[VALID] would forward: {_preview(record)}")
+
+
+def _fetch_token() -> str | None:
+    try:
+        return run_with_timeout(lambda: get_token().value, TOKEN_TIMEOUT_S, "get_token")
+    except F1AuthError as exc:
+        logger.error(f"F1 auth failed; connecting WITHOUT auth: {exc}")
+    except TimedOut as exc:
+        logger.error(f"F1 token fetch hung; connecting WITHOUT auth: {exc}")
+    return None
 
 
 def get_f1_connection():
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
 
-    try:
-        token = get_token().value
-    except F1AuthError as exc:
-        logger.warning(f"F1 auth failed, connectiong without auth: {exc}")
-        token = None
-
+    token = _fetch_token()
     if token:
         session.headers.update({"Authorization": f"Bearer {token}"})
 
     negotiate_url = "https://livetiming.formula1.com/signalrcore/negotiate"
     params = {"clientProtocol": "1.5"}
 
-    res = session.post(negotiate_url, params=params)
+    res = session.post(negotiate_url, params=params, timeout=NEGOTIATE_TIMEOUT)
     res.raise_for_status()
 
     cookies_dict = session.cookies.get_dict()
@@ -111,76 +150,114 @@ def get_f1_connection():
     if cookie_header_value:
         headers_dict["Cookie"] = cookie_header_value
 
+    options = {"headers": headers_dict}
+    if token:
+        # Reuse the token fetched above: a fresh fetch inside start() could
+        # block, and each rebuild gets a new token anyway. Only set the key when
+        # there is a token: signalrcore rejects access_token_factory=None.
+        options["access_token_factory"] = lambda: token
+
     connection = (
         HubConnectionBuilder()
-        .with_url(
-            "https://livetiming.formula1.com/signalrcore",
-            options={
-                "headers": headers_dict,
-                "access_token_factory": (lambda: get_token().value) if token else None,
-            },
-        )
+        .with_url("https://livetiming.formula1.com/signalrcore", options=options)
         # No .with_automatic_reconnect(): signalrcore 1.0.2's reconnect path can
-        # wedge forever. supervisor.py rebuilds the whole connection instead.
+        # get stuck forever. supervisor.py rebuilds the whole connection instead.
         .build()
     )
 
     return connection
 
 
-def run_once(get_connection_fn=get_f1_connection) -> RunResult:
+def _hard_exit(reason: str) -> None:
+    logger.critical(f"{reason}; exiting for a clean restart")
+    logging.shutdown()
+    os._exit(1)
+
+
+def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
     """Build one connection, run it until it closes or goes quiet, then tear it down."""
     activity = Activity()
     closed = {"flag": False}
+    beat = heartbeat or (lambda: None)
 
     try:
         connection = get_connection_fn()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any setup failure => rebuild
         logger.error(f"Failed to initialize connection: {e}")
         return RunResult("failed_to_start", received_data=False)
 
-    def on_feed(message):
+    # Every frame from the server, server pings included, proves the link is alive.
+    def on_frame(_messages):
         activity.touch()
-        on_message(message)
+        stats.frame()
+
+    observe_all_incoming(connection, on_frame)
 
     def on_subscribe_result(result):
-        activity.touch()
         logger.info("Subscribe snapshot received, processing initial state...")
         if result.result:
             for topic, payload in result.result.items():
                 on_message([topic, payload])
 
+    def on_open():
+        logger.info("Connected! Subscribing to topics...")
+        try:
+            start_client_pings(connection)
+        except Exception as e:  # noqa: BLE001 - pings are best-effort; watchdog still protects us
+            # The watchdog still protects us; F1 may just drop us sooner.
+            logger.error(f"Could not start client keep-alive pings: {e}")
+        connection.send("Subscribe", [TOPICS], on_subscribe_result)
+
     def on_close():
         logger.warning("Connection closed.")
         closed["flag"] = True
 
-    connection.on_open(
-        lambda: (
-            logger.info("Connected! Subscribing to topics..."),
-            connection.send("Subscribe", [TOPICS], on_subscribe_result),
-        )
-    )
+    connection.on_open(on_open)
     connection.on_close(on_close)
     connection.on_error(lambda data: logger.error(f"SignalR Error: {data}"))
-    connection.on("feed", on_feed)
+    connection.on("feed", on_message)
 
     logger.info("Connecting to F1 Live Timing Hub...")
     try:
-        connection.start()
-    except Exception as e:
+        started = run_with_timeout(
+            connection.start, START_TIMEOUT_S, "connection.start"
+        )
+    except Exception as e:  # noqa: BLE001 - any start failure => rebuild
         logger.error(f"Connection start failed: {e}")
-        stop_with_timeout(connection)
+        stop_with_timeout(connection, STOP_TIMEOUT_S)
+        return RunResult("failed_to_start", received_data=False)
+    if started is False:
+        logger.error("Connection start returned False")
+        stop_with_timeout(connection, STOP_TIMEOUT_S)
         return RunResult("failed_to_start", received_data=False)
 
-    reason = watch(lambda: closed["flag"], activity, STALE_AFTER_S)
+    next_summary = {"at": time.monotonic() + SUMMARY_EVERY_S}
+
+    def on_tick():
+        beat()
+        now = time.monotonic()
+        if now >= next_summary["at"]:
+            next_summary["at"] = now + SUMMARY_EVERY_S
+            frames, topics = stats.take()
+            threads = threading.active_count()
+            logger.info(format_summary(frames, topics, now - activity.last, threads))
+            if threads > MAX_THREADS:
+                _hard_exit(f"{threads} threads alive (max {MAX_THREADS})")
+
+    reason = watch(lambda: closed["flag"], activity, STALE_AFTER_S, on_tick=on_tick)
     if reason == "stale":
-        logger.error(f"No data for {STALE_AFTER_S}s; rebuilding connection")
-    stop_with_timeout(connection)
+        logger.error(
+            f"Nothing from the server (no data, no pings) for {STALE_AFTER_S}s; "
+            "rebuilding connection"
+        )
+    stop_with_timeout(connection, STOP_TIMEOUT_S)
     return RunResult(reason, received_data=activity.received_any)
 
 
 def main():
-    supervise(run_once)
+    deadman = Deadman(timeout=DEADMAN_S)
+    deadman.start()
+    supervise(lambda: run_once(heartbeat=deadman.beat), heartbeat=deadman.beat)
 
 
 if __name__ == "__main__":
