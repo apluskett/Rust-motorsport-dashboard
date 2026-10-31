@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import zlib
+from typing import Any
 
 import requests
 from capture import CaptureWriter
@@ -160,7 +161,8 @@ def get_f1_connection():
     if cookie_header_value:
         headers_dict["Cookie"] = cookie_header_value
 
-    options = {"headers": headers_dict}
+    # Mixed value types: a headers dict and, with auth, a token callable.
+    options: dict[str, Any] = {"headers": headers_dict}
     if token:
         # Reuse the token fetched above: a fresh fetch inside start() could
         # block, and each rebuild gets a new token anyway. Only set the key when

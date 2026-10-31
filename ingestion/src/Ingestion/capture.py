@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,8 @@ class CaptureWriter:
                 default=str,
             )
             with self._lock:
-                self._roll(now)
-                self._file.write(line + "\n")
+                f = self._roll(now)
+                f.write(line + "\n")
                 self._lines += 1
                 if self._lines % self.check_every == 0:
                     self._check_disk()
@@ -80,19 +81,22 @@ class CaptureWriter:
             if self._errors <= 5 or self._errors % 1000 == 0:
                 logger.error(f"Capture write failed ({self._errors} so far): {e}")
 
-    def _roll(self, now: datetime) -> None:
+    def _roll(self, now: datetime) -> TextIO:
+        """Return the open file for now's UTC day, opening a new one if needed."""
         day = now.date().isoformat()
         if day == self._day and self._file is not None:
-            return
+            return self._file
         if self._file is not None:
             self._file.close()
         path = self.dir / f"{day}.jsonl"
         # Line-buffered: each frame hits the OS as soon as it's written, so a
         # crash loses at most the line in flight.
-        self._file = open(path, "a", buffering=1, encoding="utf-8")  # noqa: SIM115
+        f = open(path, "a", buffering=1, encoding="utf-8")  # noqa: SIM115
+        self._file = f
         self._day = day
         self._check_disk()
         logger.info(f"Capturing raw frames to {path}")
+        return f
 
     def _check_disk(self) -> None:
         free = self._disk_free(self.dir)
