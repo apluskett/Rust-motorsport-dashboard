@@ -1,6 +1,5 @@
 import base64
 import logging
-import time
 import zlib
 
 import requests
@@ -8,6 +7,10 @@ from fastf1.exceptions import F1AuthError
 from fastf1.internals.f1account import get_token
 from sanitize import validate_lap_record
 from signalrcore.hub_connection_builder import HubConnectionBuilder
+from supervisor import Activity, RunResult, stop_with_timeout, supervise, watch
+
+# No data for this long => treat the connection as dead and rebuild it.
+STALE_AFTER_S = 60
 
 TOPICS = [
     "Heartbeat",
@@ -43,6 +46,8 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger(__name__)
+# signalrcore logs every ping at DEBUG, which buried the real error on 2026-10-31.
+logging.getLogger("SignalRCoreClient").setLevel(logging.WARNING)
 
 
 def on_message(message):
@@ -115,79 +120,67 @@ def get_f1_connection():
                 "access_token_factory": (lambda: get_token().value) if token else None,
             },
         )
-        .with_automatic_reconnect(
-            {
-                "type": "interval",
-                "keep_alive_interval": 10,
-                "intervals": [1, 3, 5, 7, 87, 3],
-            }
-        )
+        # No .with_automatic_reconnect(): signalrcore 1.0.2's reconnect path can
+        # wedge forever. supervisor.py rebuilds the whole connection instead.
         .build()
     )
 
     return connection
 
 
-def start_with_retry(connection, max_attempts=5, delay=5):
-    for attempt in range(1, max_attempts + 1):
-        try:
-            connection.start()
-            logger.info(f"Connected on attempt {attempt}")
-            return True
-        except Exception as e:
-            logger.warning(f"Attempt {attempt}/{max_attempts} failed: {e}")
-            if attempt < max_attempts:
-                time.sleep(delay)
-    logger.error("All connection attempts failed.")
-    return False
+def run_once(get_connection_fn=get_f1_connection) -> RunResult:
+    """Build one connection, run it until it closes or goes quiet, then tear it down."""
+    activity = Activity()
+    closed = {"flag": False}
 
+    try:
+        connection = get_connection_fn()
+    except Exception as e:
+        logger.error(f"Failed to initialize connection: {e}")
+        return RunResult("failed_to_start", received_data=False)
 
-def run_forever_with_prompt(get_connection_fn, max_attempts=5, delay=5):
-    while True:
-        try:
-            connection = get_connection_fn()
-        except Exception as e:
-            logger.error(f"Failed to initialize connection: {e}")
-        else:
-            disconnected = {"flag": False}
+    def on_feed(message):
+        activity.touch()
+        on_message(message)
 
-            def on_close_handler():
-                logger.warning("Connection closed.")
-                disconnected["flag"] = True
+    def on_subscribe_result(result):
+        activity.touch()
+        logger.info("Subscribe snapshot received, processing initial state...")
+        if result.result:
+            for topic, payload in result.result.items():
+                on_message([topic, payload])
 
-            def on_subscribe_result(result):
-                logger.info("Subscribe snapshot received, processing initial state...")
-                if result.result:
-                    for topic, payload in result.result.items():
-                        on_message([topic, payload])
+    def on_close():
+        logger.warning("Connection closed.")
+        closed["flag"] = True
 
-            connection.on_open(
-                lambda: (
-                    logger.info("Connected! Subscribing to topics..."),
-                    connection.send("Subscribe", [TOPICS], on_subscribe_result),
-                )
-            )
-            connection.on_close(on_close_handler)
-            connection.on_error(lambda data: logger.error(f"SignalR Error: {data}"))
-            connection.on("feed", on_message)
-
-            logger.info("Connecting to F1 Live Timing Hub...")
-            if start_with_retry(connection, max_attempts=max_attempts, delay=delay):
-                while not disconnected["flag"]:
-                    time.sleep(1)
-                logger.warning("Lost connection (automatic reconnect exhausted).")
-
-        choice = (
-            input("Connection down. Attempt to reconnect? (yes/no): ").strip().lower()
+    connection.on_open(
+        lambda: (
+            logger.info("Connected! Subscribing to topics..."),
+            connection.send("Subscribe", [TOPICS], on_subscribe_result),
         )
-        if choice not in ("y", "yes"):
-            logger.info("Giving up on connection.")
-            return None
-        logger.info("Retrying...")
+    )
+    connection.on_close(on_close)
+    connection.on_error(lambda data: logger.error(f"SignalR Error: {data}"))
+    connection.on("feed", on_feed)
+
+    logger.info("Connecting to F1 Live Timing Hub...")
+    try:
+        connection.start()
+    except Exception as e:
+        logger.error(f"Connection start failed: {e}")
+        stop_with_timeout(connection)
+        return RunResult("failed_to_start", received_data=False)
+
+    reason = watch(lambda: closed["flag"], activity, STALE_AFTER_S)
+    if reason == "stale":
+        logger.error(f"No data for {STALE_AFTER_S}s; rebuilding connection")
+    stop_with_timeout(connection)
+    return RunResult(reason, received_data=activity.received_any)
 
 
 def main():
-    run_forever_with_prompt(get_f1_connection)
+    supervise(run_once)
 
 
 if __name__ == "__main__":
