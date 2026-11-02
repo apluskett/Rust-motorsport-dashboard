@@ -60,6 +60,9 @@ def fast_timeouts(monkeypatch):
     monkeypatch.setattr(fastf1_client, "STALE_AFTER_S", 0.3)
     monkeypatch.setattr(fastf1_client, "START_TIMEOUT_S", 0.2)
     monkeypatch.setattr(fastf1_client, "STOP_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(fastf1_client, "AUTH_RECHECK_S", 0.05)
+    # Never see a real cached token from this machine's FastF1 sign-in.
+    monkeypatch.setattr(fastf1_client, "_stored_token", lambda: None)
 
 
 def test_open_starts_pings_subscribes_and_close_ends_run():
@@ -138,3 +141,79 @@ def test_connection_builds_without_a_token(monkeypatch):
         fastf1_client.requests.Session, "post", lambda *a, **k: FakeResponse()
     )
     assert fastf1_client.get_f1_connection() is not None
+
+
+def _open_and_keep_alive(stop):
+    """Script: open, then keep sending frames until `stop` is set."""
+
+    def script(c):
+        c.transport = FakeTransport()
+        c._open()
+
+        def pinger():
+            while not stop.is_set():
+                c.on_message(["server ping"])
+                stop.wait(0.05)
+
+        threading.Thread(target=pinger, daemon=True).start()
+        return True
+
+    return script
+
+
+def test_unauthenticated_run_rebuilds_once_a_token_appears():
+    stop = threading.Event()
+    token_ready = threading.Event()
+    conn = FakeConnection(_open_and_keep_alive(stop))
+    threading.Timer(0.2, token_ready.set).start()  # sign-in finishes later
+
+    result = fastf1_client.run_once(lambda: conn, upgrade_available=token_ready.is_set)
+    stop.set()
+
+    assert result.reason == "auth_upgrade"
+    assert result.received_data is True
+    assert conn.stopped
+
+
+def test_failing_auth_check_does_not_end_a_healthy_run():
+    stop = threading.Event()
+    conn = FakeConnection(_open_and_keep_alive(stop))
+    calls = []
+
+    def broken_check():
+        calls.append(1)
+        if len(calls) >= 3:
+            conn._close()  # end the test once we've survived a few failures
+        raise RuntimeError("token cache unreadable")
+
+    result = fastf1_client.run_once(lambda: conn, upgrade_available=broken_check)
+    stop.set()
+
+    assert result.reason == "closed"
+    assert len(calls) >= 3
+
+
+def test_upgrade_available_only_when_unauthenticated_with_a_token(monkeypatch):
+    monkeypatch.setattr(fastf1_client, "_stored_token", lambda: "tok")
+    monkeypatch.setattr(fastf1_client, "_connected_with_auth", False)
+    assert fastf1_client.auth_upgrade_available() is True
+
+    monkeypatch.setattr(fastf1_client, "_connected_with_auth", True)
+    assert fastf1_client.auth_upgrade_available() is False
+
+    monkeypatch.setattr(fastf1_client, "_connected_with_auth", False)
+    monkeypatch.setattr(fastf1_client, "_stored_token", lambda: None)
+    assert fastf1_client.auth_upgrade_available() is False
+
+
+def test_no_second_sign_in_while_the_first_is_still_running(monkeypatch):
+    gate = threading.Event()
+    hung = threading.Thread(target=gate.wait, name="timeout:get_token", daemon=True)
+    hung.start()
+    called = []
+    monkeypatch.setattr(fastf1_client, "get_token", lambda: called.append(1))
+    try:
+        assert fastf1_client._fetch_token() is None
+        assert called == []
+    finally:
+        gate.set()

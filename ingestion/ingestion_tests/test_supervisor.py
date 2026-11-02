@@ -117,6 +117,19 @@ def test_supervise_resets_backoff_after_healthy_run():
     assert sleeps == [5, 10, 5, 10]
 
 
+def test_supervise_resets_backoff_for_auth_upgrade():
+    results = iter(
+        [
+            RunResult("failed_to_start", False),
+            RunResult("failed_to_start", False),
+            RunResult("auth_upgrade", False),  # deliberate rebuild, not a failure
+        ]
+    )
+    sleeps = []
+    supervise(lambda: next(results), Backoff(5, 2, 120), sleeps.append, max_runs=3)
+    assert sleeps == [5, 10, 5]
+
+
 def test_supervise_survives_run_once_raising():
     calls = {"n": 0}
 

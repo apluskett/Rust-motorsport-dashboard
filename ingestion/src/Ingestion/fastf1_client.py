@@ -10,7 +10,7 @@ from typing import Any
 import requests
 from capture import CaptureWriter
 from fastf1.exceptions import F1AuthError
-from fastf1.internals.f1account import get_token
+from fastf1.internals.f1account import get_token, token_manager
 from sanitize import validate_lap_record
 from signalr_hooks import observe_all_incoming, start_client_pings
 from signalrcore.hub_connection_builder import HubConnectionBuilder
@@ -39,6 +39,10 @@ MAX_THREADS = 200
 
 NEGOTIATE_TIMEOUT = (5, 15)  # (connect, read) seconds
 TOKEN_TIMEOUT_S = 30
+# While connected WITHOUT auth, look for a usable token this often. A sign-in
+# that outlived TOKEN_TIMEOUT_S keeps running in the background and caches its
+# token when it finishes; once it does, we rebuild once to connect with auth.
+AUTH_RECHECK_S = 15
 START_TIMEOUT_S = 30
 STOP_TIMEOUT_S = 5
 
@@ -130,7 +134,41 @@ def forward_to_rust(record: dict):
     logger.debug(f"[VALID] would forward: {_preview(record)}")
 
 
+# Whether the current connection was built with a token. Set by get_f1_connection.
+_connected_with_auth = False
+
+
+def _sign_in_in_progress() -> bool:
+    """True while an earlier get_token() that timed out is still running."""
+    return any(
+        t.name == "timeout:get_token" and t.is_alive() for t in threading.enumerate()
+    )
+
+
+def _stored_token() -> str | None:
+    """A valid cached token, without signing in (no network, can't hang)."""
+    try:
+        token = token_manager.get_stored()
+    except Exception:  # noqa: BLE001 - a broken token cache just means "no token"
+        return None
+    if token is not None and token.is_valid():
+        return token.value
+    return None
+
+
+def auth_upgrade_available() -> bool:
+    """Connected without auth, but a valid token now exists."""
+    return not _connected_with_auth and _stored_token() is not None
+
+
 def _fetch_token() -> str | None:
+    if _sign_in_in_progress():
+        # Don't start a second sign-in on top of the first. The auth recheck in
+        # run_once will pick up its token once it finishes.
+        logger.warning(
+            "Earlier F1 sign-in still running; connecting WITHOUT auth for now"
+        )
+        return None
     try:
         return run_with_timeout(lambda: get_token().value, TOKEN_TIMEOUT_S, "get_token")
     except F1AuthError as exc:
@@ -141,12 +179,19 @@ def _fetch_token() -> str | None:
 
 
 def get_f1_connection():
+    global _connected_with_auth
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
 
     token = _fetch_token()
+    _connected_with_auth = bool(token)
     if token:
         session.headers.update({"Authorization": f"Bearer {token}"})
+        logger.info("Using F1 account token (authenticated connection)")
+    else:
+        logger.warning(
+            f"No F1 token: some topics may be missing; rechecking every {AUTH_RECHECK_S}s"
+        )
 
     negotiate_url = "https://livetiming.formula1.com/signalrcore/negotiate"
     params = {"clientProtocol": "1.5"}
@@ -186,10 +231,20 @@ def _hard_exit(reason: str) -> None:
     os._exit(1)
 
 
-def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
-    """Build one connection, run it until it closes or goes quiet, then tear it down."""
+def run_once(
+    get_connection_fn=get_f1_connection,
+    heartbeat=None,
+    upgrade_available=None,
+) -> RunResult:
+    """Build one connection, run it until it closes or goes quiet, then tear it down.
+
+    Also ends the run (reason "auth_upgrade") when the connection has no auth
+    but a token has since become available, so the rebuild can use it.
+    """
     activity = Activity()
     closed = {"flag": False}
+    upgrade = {"flag": False}
+    check_upgrade = upgrade_available or auth_upgrade_available
     beat = heartbeat or (lambda: None)
 
     try:
@@ -247,10 +302,17 @@ def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
         return RunResult("failed_to_start", received_data=False)
 
     next_summary = {"at": time.monotonic() + SUMMARY_EVERY_S}
+    next_auth_check = {"at": time.monotonic() + AUTH_RECHECK_S}
 
     def on_tick():
         beat()
         now = time.monotonic()
+        if now >= next_auth_check["at"]:
+            next_auth_check["at"] = now + AUTH_RECHECK_S
+            try:
+                upgrade["flag"] = check_upgrade()
+            except Exception as e:  # noqa: BLE001 - a failed check must not end a working run
+                logger.error(f"Auth recheck failed: {e}")
         if now >= next_summary["at"]:
             next_summary["at"] = now + SUMMARY_EVERY_S
             frames, topics = stats.take()
@@ -259,8 +321,16 @@ def run_once(get_connection_fn=get_f1_connection, heartbeat=None) -> RunResult:
             if threads > MAX_THREADS:
                 _hard_exit(f"{threads} threads alive (max {MAX_THREADS})")
 
-    reason = watch(lambda: closed["flag"], activity, STALE_AFTER_S, on_tick=on_tick)
-    if reason == "stale":
+    reason = watch(
+        lambda: closed["flag"] or upgrade["flag"],
+        activity,
+        STALE_AFTER_S,
+        on_tick=on_tick,
+    )
+    if upgrade["flag"] and not closed["flag"]:
+        reason = "auth_upgrade"
+        logger.warning("F1 token now available; rebuilding to connect with auth")
+    elif reason == "stale":
         logger.error(
             f"Nothing from the server (no data, no pings) for {STALE_AFTER_S}s; "
             "rebuilding connection"

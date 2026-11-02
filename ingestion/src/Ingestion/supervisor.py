@@ -94,7 +94,7 @@ def format_summary(
 
 @dataclass
 class RunResult:
-    reason: str  # "closed" | "stale" | "failed_to_start" | "error"
+    reason: str  # "closed" | "stale" | "failed_to_start" | "error" | "auth_upgrade"
     received_data: bool
 
 
@@ -235,7 +235,8 @@ def supervise(
             logger.exception("run_once raised; treating as a failed run")
             result = RunResult("error", received_data=False)
         runs += 1
-        if result.received_data:
+        # A deliberate auth upgrade isn't a failure: rebuild at the base delay.
+        if result.received_data or result.reason == "auth_upgrade":
             backoff.reset()
         delay = backoff.next()
         logger.warning(
