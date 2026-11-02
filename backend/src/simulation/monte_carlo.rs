@@ -768,4 +768,68 @@ mod tests {
             Err(SimError::InvalidConfig(_))
         ));
     }
+
+    // --- Manual behaviour check ---
+
+    /// Not a pass/fail test: prints the odds for a realistic grid so a person
+    /// can sanity-check the model. Run with:
+    /// `SQLX_OFFLINE=true cargo test demo_race -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn demo_race() {
+        // (number, gap s, base lap s, compound, tyre age, stops left)
+        let rows = [
+            (1, 0.0, 80.00, Compound::Medium, 22, 1),
+            (4, 1.8, 79.90, Compound::Hard, 8, 0),
+            (16, 4.5, 79.95, Compound::Medium, 20, 1),
+            (44, 6.1, 80.05, Compound::Hard, 10, 0),
+            (81, 9.0, 79.85, Compound::Soft, 12, 1),
+            (63, 11.2, 80.20, Compound::Hard, 9, 0),
+            (55, 14.0, 80.30, Compound::Medium, 15, 1),
+            (14, 18.5, 80.60, Compound::Hard, 11, 0),
+            (10, 20.0, 80.55, Compound::Medium, 25, 1),
+            (22, 23.4, 80.70, Compound::Hard, 7, 0),
+        ];
+        let grid: Vec<DriverState> = rows
+            .iter()
+            .map(|&(n, gap, base, compound, age, stops)| DriverState {
+                driver_number: n,
+                gap_to_leader_s: gap,
+                base_lap_s: base,
+                compound,
+                tyre_age_laps: age,
+                pit_stops_remaining: stops,
+            })
+            .collect();
+        let config = SimConfig {
+            laps_remaining: 30,
+            iterations: 10_000,
+            seed: 2026,
+            ..SimConfig::default()
+        };
+
+        let start = std::time::Instant::now();
+        let result = simulate(&grid, &config).unwrap();
+        println!(
+            "\n{} iterations x {} laps in {:?} (debug build)\n",
+            result.iterations,
+            result.laps_simulated,
+            start.elapsed()
+        );
+        println!(
+            "{:>4} {:>6} {:>7} {:>7} {:>7}",
+            "car", "start", "win", "podium", "E[pos]"
+        );
+        for d in &result.drivers {
+            let start_pos = rows.iter().position(|r| r.0 == d.driver_number).unwrap() + 1;
+            println!(
+                "{:>4} {:>6} {:>6.1}% {:>6.1}% {:>7.2}",
+                d.driver_number,
+                format!("P{start_pos}"),
+                d.win_prob * 100.0,
+                d.podium_prob * 100.0,
+                d.expected_position
+            );
+        }
+    }
 }
