@@ -1,0 +1,29 @@
+//! Maud templates for the strategy dashboard.
+//!
+//! Each panel is its own function and renders a root element with a
+//! stable `id` (see `ids`). That is deliberate: in Sprint 5 the backend
+//! pushes the same fragment over the WebSocket with `hx-swap-oob`, and
+//! htmx replaces the element with the matching id. So one function serves
+//! both the full page load and the live update — no second copy of the
+//! markup to keep in sync.
+
+mod header;
+mod layout;
+mod panels;
+mod predictions;
+mod snapshot;
+
+pub use layout::dashboard_page;
+
+/// Element ids that live updates target. Change them here only.
+pub mod ids {
+    pub const LAP: &str = "lap";
+    pub const TYRE_DEG: &str = "tyre-deg";
+    pub const SESSION: &str = "session";
+    pub const GAPS: &str = "gaps";
+    pub const TRACK_MAP: &str = "track-map";
+    pub const SECTOR_TIMES: &str = "sector-times";
+    pub const RECS_OFFENSIVE: &str = "recs-offensive";
+    pub const RECS_DEFENSIVE: &str = "recs-defensive";
+    pub const PREDICTIONS: &str = "predictions";
+}

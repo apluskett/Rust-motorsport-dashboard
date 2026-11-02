@@ -1,0 +1,114 @@
+//! Rust Front End: serves the strategy dashboard.
+//!
+//! Sprint 4 scope is the static layout only. The single `/` route below
+//! exists so the page can be opened in a browser; the real routing and
+//! static asset serving replace it.
+
+#![forbid(unsafe_code)]
+
+mod templates;
+mod track;
+mod view;
+
+use axum::{Router, routing::get};
+use maud::Markup;
+
+use crate::view::DashboardView;
+
+async fn dashboard() -> Markup {
+    templates::dashboard_page(&DashboardView::sample())
+}
+
+fn app() -> Router {
+    Router::new().route("/", get(dashboard))
+}
+
+#[tokio::main]
+async fn main() {
+    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
+
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .unwrap_or_else(|error| panic!("Failed to bind to {addr}: {error}"));
+
+    println!("Frontend listening on http://{addr}");
+
+    axum::serve(listener, app())
+        .await
+        .expect("Axum server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::templates::ids;
+
+    fn render_sample() -> String {
+        templates::dashboard_page(&DashboardView::sample()).into_string()
+    }
+
+    #[test]
+    fn page_has_every_live_panel_id() {
+        let page = render_sample();
+        for id in [
+            ids::LAP,
+            ids::TYRE_DEG,
+            ids::SESSION,
+            ids::GAPS,
+            ids::TRACK_MAP,
+            ids::SECTOR_TIMES,
+            ids::RECS_OFFENSIVE,
+            ids::RECS_DEFENSIVE,
+            ids::PREDICTIONS,
+        ] {
+            assert!(
+                page.contains(&format!("id=\"{id}\"")),
+                "missing panel id {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn sample_data_reaches_the_page() {
+        let page = render_sample();
+        assert!(page.contains("34 / 58"));
+        assert!(page.contains("+1.842s"));
+        assert!(page.contains("-2.115s"));
+        assert!(page.contains("41%"));
+        assert!(page.contains("Undercut window open"));
+    }
+
+    #[test]
+    fn static_page_does_not_open_a_websocket() {
+        assert!(!render_sample().contains("ws-connect"));
+    }
+
+    #[test]
+    fn ws_url_adds_ws_connect() {
+        let view = DashboardView {
+            ws_url: Some("/ws".into()),
+            ..DashboardView::sample()
+        };
+        let page = templates::dashboard_page(&view).into_string();
+        assert!(page.contains("ws-connect=\"/ws\""));
+    }
+
+    #[test]
+    fn only_the_selected_snapshot_is_pressed() {
+        let page = render_sample();
+        // Skip the inlined CSS, which also mentions aria-pressed.
+        let footer = &page[page.find("<footer").expect("footer rendered")..];
+        assert_eq!(footer.matches("aria-pressed=\"true\"").count(), 1);
+        assert!(footer.contains("value=\"15\" aria-pressed=\"true\""));
+    }
+
+    #[test]
+    fn text_is_html_escaped() {
+        let view = DashboardView {
+            team_name: "<script>".into(),
+            ..DashboardView::sample()
+        };
+        let page = templates::dashboard_page(&view).into_string();
+        assert!(page.contains("<title>&lt;script&gt; — Strategy"));
+    }
+}
