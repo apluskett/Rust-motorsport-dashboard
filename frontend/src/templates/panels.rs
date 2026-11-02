@@ -31,25 +31,40 @@ fn gap_entry(direction: &str, gap: Option<&Gap>) -> Markup {
     }
 }
 
-// Track map geometry, in SVG user units. A straight line stands in for
-// the circuit until we have real track outlines.
-const MAP_WIDTH: f64 = 400.0;
-const MAP_HEIGHT: f64 = 200.0;
-const MAP_MARGIN: f64 = 40.0;
-
 pub fn track_map(view: &DashboardView) -> Markup {
-    let y = MAP_HEIGHT / 2.0;
-    let x_at =
-        |progress: f64| MAP_MARGIN + progress.clamp(0.0, 1.0) * (MAP_WIDTH - 2.0 * MAP_MARGIN);
+    let track = view.track;
+    let vb = track.view_box(0.06);
+    // Marker sizes scale with the circuit so every track looks alike.
+    let car_r = vb.span() * 0.016;
+    let corner_font = vb.span() * 0.03;
+    let car_font = vb.span() * 0.038;
+    let [sf_x, sf_y] = track.points[0];
     html! {
         section.panel.track-map id=(ids::TRACK_MAP) {
-            h2.label { "Track map & on-track positions" }
-            svg viewBox=(format!("0 0 {MAP_WIDTH} {MAP_HEIGHT}")) role="img"
-                aria-label="Car positions around the lap" {
-                line.track x1=(x_at(0.0)) y1=(y) x2=(x_at(1.0)) y2=(y) {}
-                @for car in &view.cars_on_track {
-                    circle.(role_class(car.role)) cx=(x_at(car.progress)) cy=(y) r="5" {
-                        title { (car.label) }
+            div.panel-head {
+                h2.label { "Track map & on-track positions" }
+                span.label { (track.circuit) }
+            }
+            svg viewBox=(vb.attr()) preserveAspectRatio="xMidYMid meet" role="img"
+                aria-label=(format!("{} track map with car positions", track.circuit)) {
+                path.track d=(track.svg_path()) {}
+                circle.start-finish cx=(sf_x) cy=(sf_y) r=(car_r * 0.6) {
+                    title { "Start / finish" }
+                }
+                @for c in &track.corners {
+                    text.corner x=(c.x) y=(c.y) font-size=(corner_font) {
+                        (c.number) (c.letter)
+                    }
+                }
+                g #cars {
+                    @for car in &view.cars_on_track {
+                        @let [x, y] = track.point_at(car.progress);
+                        g.car.(role_class(car.role)) {
+                            circle cx=(x) cy=(y) r=(car_r) {}
+                            text x=(x + car_r * 1.4) y=(y - car_r * 1.4) font-size=(car_font) {
+                                (car.label)
+                            }
+                        }
                     }
                 }
             }

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod templates;
+mod track;
 mod view;
 
 use axum::{Router, routing::get};

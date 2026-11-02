@@ -5,6 +5,8 @@
 //! (hard-coded numbers matching the mockup); Sprint 5 builds it from the
 //! backend's race state and Monte Carlo output instead.
 
+use crate::track::{self, TrackOutline};
+
 /// Everything one render of the dashboard needs.
 pub struct DashboardView {
     pub team_name: String,
@@ -15,6 +17,8 @@ pub struct DashboardView {
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
+    /// Circuit drawn in the track map.
+    pub track: &'static TrackOutline,
     pub cars_on_track: Vec<TrackCar>,
     pub offensive: Recommendation,
     pub defensive: Recommendation,
@@ -37,7 +41,8 @@ pub struct Gap {
 /// A car's dot on the track map.
 pub struct TrackCar {
     pub label: String,
-    /// Fraction of the lap completed, 0.0–1.0.
+    /// How far round the lap the car is, 0.0–1.0 from the start/finish
+    /// line. Until the live position feed is wired, this is all we know.
     pub progress: f64,
     pub role: CarRole,
 }
@@ -84,25 +89,46 @@ impl DashboardView {
                 position: 6,
                 seconds: -2.115,
             }),
+            track: track::interlagos(),
             cars_on_track: vec![
                 TrackCar {
+                    label: "P1".into(),
+                    progress: 0.71,
+                    role: CarRole::Other,
+                },
+                TrackCar {
+                    label: "P2".into(),
+                    progress: 0.64,
+                    role: CarRole::Other,
+                },
+                TrackCar {
+                    label: "P3".into(),
+                    progress: 0.55,
+                    role: CarRole::Other,
+                },
+                TrackCar {
                     label: "P4".into(),
-                    progress: 0.13,
+                    progress: 0.47,
                     role: CarRole::Ahead,
                 },
                 TrackCar {
                     label: "P5".into(),
-                    progress: 0.35,
+                    progress: 0.445,
                     role: CarRole::Own,
                 },
                 TrackCar {
                     label: "P6".into(),
-                    progress: 0.59,
+                    progress: 0.415,
                     role: CarRole::Behind,
                 },
                 TrackCar {
                     label: "P7".into(),
-                    progress: 0.82,
+                    progress: 0.33,
+                    role: CarRole::Other,
+                },
+                TrackCar {
+                    label: "P8".into(),
+                    progress: 0.26,
                     role: CarRole::Other,
                 },
             ],

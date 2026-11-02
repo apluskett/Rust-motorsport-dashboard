@@ -126,11 +126,22 @@ body {
 
 .track-map { display: flex; flex-direction: column; overflow: hidden; }
 .track-map svg { flex: 1; width: 100%; min-height: 0; }
-.track { stroke: var(--other); stroke-width: 1.5; }
-.car-own { fill: var(--accent); }
-.car-ahead { fill: var(--offensive); }
-.car-behind { fill: var(--defensive); }
-.car-other { fill: var(--other); }
+.track {
+  fill: none;
+  stroke: #4a4c53;
+  stroke-width: 6px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;  /* px width on any circuit */
+}
+.start-finish { fill: var(--text); }
+.corner { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
+.car circle { stroke: var(--panel); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.car text { fill: var(--text); font-weight: 600; }
+.car-own circle { fill: var(--accent); }
+.car-ahead circle { fill: var(--offensive); }
+.car-behind circle { fill: var(--defensive); }
+.car-other circle { fill: var(--other); }
+.car-other text { fill: var(--muted); font-weight: 400; }
 
 .sector-times { display: flex; flex-direction: column; }
 .sector-times .placeholder { margin: auto; }
@@ -144,7 +155,7 @@ body {
 
 .predictions { border-color: var(--accent); }
 .panel-head { display: flex; justify-content: space-between; align-items: center; }
-.panel-head .label { color: var(--text); font-size: 11px; }
+.predictions .panel-head .label { color: var(--text); font-size: 11px; }
 .live { color: var(--defensive); font-size: 10px; text-transform: uppercase; }
 .live .dot { background: var(--defensive); margin-right: 4px; }
 
