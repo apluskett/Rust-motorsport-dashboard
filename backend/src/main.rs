@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod api;
 mod db_writer;
 mod race_state;
 mod simulation;
@@ -421,6 +422,7 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
+        .route("/ws", get(api::ws::ws_handler))
         .with_state(pool);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
