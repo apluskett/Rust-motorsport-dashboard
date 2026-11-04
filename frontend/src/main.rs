@@ -9,6 +9,7 @@
 mod templates;
 mod track;
 mod view;
+mod routes;
 
 use axum::{Router, routing::get};
 use maud::Markup;
@@ -33,7 +34,7 @@ async fn main() {
 
     println!("Frontend listening on http://{addr}");
 
-    axum::serve(listener, app())
+    axum::serve(listener, routes::router())
         .await
         .expect("Axum server failed");
 }
