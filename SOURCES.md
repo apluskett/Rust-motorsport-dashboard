@@ -34,3 +34,10 @@ the format and the explanation requirement.
   reconnect failure on the unique constraint
 - **What it's for:** WebSocket ingest endpoint, contract parsing, ack/nack, persistence
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/8)>
+
+## backend/src/api/ws.rs
+- **Source:** Written by Zack from pseudocode by Claude, which also
+  verified the handler against axum 0.8.9 and clippy
+- **What it's for:** Browser-facing WebSocket endpoint — server sends a
+  greeting on connect, then echoes what the client sends
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/16)>
