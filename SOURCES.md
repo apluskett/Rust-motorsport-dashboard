@@ -41,3 +41,10 @@ the format and the explanation requirement.
 - **What it's for:** Browser-facing WebSocket endpoint — server sends a
   greeting on connect, then echoes what the client sends
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/16)>
+
+## ingestion/src/Ingestion/shaping.py + ingestion_tests/test_shaping.py
+- **Source:** Claude (Claude Code), with F1 feed field names checked
+  against FastF1's parser (`fastf1/_api.py`)
+- **What it's for:** Merges F1's partial live-timing frames and shapes them
+  into contract `session_start` / `timing_update` / `heartbeat` messages
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
