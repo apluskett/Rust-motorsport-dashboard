@@ -8,10 +8,11 @@ import zlib
 from typing import Any
 
 import requests
+from backend_link import BackendLink
 from capture import CaptureWriter
 from fastf1.exceptions import F1AuthError
 from fastf1.internals.f1account import get_token, token_manager
-from sanitize import validate_lap_record
+from pipeline import Pipeline
 from signalr_hooks import observe_all_incoming, start_client_pings
 from signalrcore.hub_connection_builder import HubConnectionBuilder
 from supervisor import (
@@ -83,6 +84,9 @@ logging.getLogger("SignalRCoreClient").setLevel(logging.WARNING)
 stats = Stats()
 # Set in main(). None in tests and when CAPTURE=0.
 capture: CaptureWriter | None = None
+# Set in main(). None in tests and when BACKEND_WS_URL is empty.
+link: BackendLink | None = None
+pipeline: Pipeline | None = None
 
 
 def _preview(obj, n: int = 120) -> str:
@@ -118,20 +122,15 @@ def process_message(message):
 
         logger.debug(f"[data] {topic}: {_preview(payload)}")
 
-        if topic == "TimingData":
-            if validate_lap_record(payload):
-                forward_to_rust(payload)
-            else:
-                logger.warning(f"[DROPPED] invalid record: {_preview(payload)}")
+        if pipeline is not None:
+            # Shapes and queues; never blocks on the backend (see backend_link.py).
+            timestamp = (
+                message[2] if len(message) > 2 and isinstance(message[2], str) else None
+            )
+            pipeline.frame(topic, payload, timestamp)
 
     except Exception as e:  # noqa: BLE001 - the SignalR handler must never raise
         logger.error(f"Unexpected error handling message: {_preview(message)} — {e}")
-
-
-def forward_to_rust(record: dict):
-    # TODO(phase 2): queue + worker thread + backend WebSocket. Must never block
-    # the SignalR thread, or the watchdog will see a healthy feed as dead.
-    logger.debug(f"[VALID] would forward: {_preview(record)}")
 
 
 # Whether the current connection was built with a token. Set by get_f1_connection.
@@ -266,8 +265,13 @@ def run_once(
             capture.snapshot(result.result)
         if result.result:
             # Already captured as one "snapshot" line; don't record it again.
-            for topic, payload in result.result.items():
-                process_message([topic, payload])
+            for topic in result.result:
+                stats.topic(topic)
+            if pipeline is not None:
+                try:
+                    pipeline.snapshot(result.result)
+                except Exception as e:  # noqa: BLE001 - a bad snapshot must not end the run
+                    logger.error(f"Failed to process subscribe snapshot: {e}")
 
     def on_open():
         logger.info("Connected! Subscribing to topics...")
@@ -318,6 +322,8 @@ def run_once(
             frames, topics = stats.take()
             threads = threading.active_count()
             logger.info(format_summary(frames, topics, now - activity.last, threads))
+            if link is not None:
+                logger.info(f"[link] pending={link.pending()} {dict(link.stats)}")
             if threads > MAX_THREADS:
                 _hard_exit(f"{threads} threads alive (max {MAX_THREADS})")
 
@@ -340,9 +346,18 @@ def run_once(
 
 
 def main():
-    global capture
+    global capture, link, pipeline
     if os.environ.get("CAPTURE", "1") != "0":
         capture = CaptureWriter(os.environ.get("CAPTURE_DIR", "captures"))
+    backend_url = os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest")
+    if backend_url:
+        link = BackendLink(backend_url)
+        link.start()
+        pipeline = Pipeline(link)
+    else:
+        logger.warning(
+            "BACKEND_WS_URL is empty; capturing only, not sending to the backend"
+        )
     deadman = Deadman(timeout=DEADMAN_S)
     deadman.start()
     supervise(lambda: run_once(heartbeat=deadman.beat), heartbeat=deadman.beat)

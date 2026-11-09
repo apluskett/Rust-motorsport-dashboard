@@ -36,7 +36,13 @@ COPY contracts/ /app/contracts/
 ENV PATH="/app/ingestion/.venv/bin:$PATH"
 
 RUN useradd --system --create-home --shell /usr/sbin/nologin msd \
-    && chown -R msd:msd /app
+    && mkdir -p /captures /cache \
+    && chown -R msd:msd /app /captures /cache
 USER msd
 
-CMD ["python", "/app/ingestion/src/Ingestion/sender.py"]
+# Live F1 client: captures raw frames to /captures and sends shaped messages
+# to the backend. To replay a saved capture instead:
+#   docker compose -f docker/docker-compose.yml run --rm ingestion \
+#     python /app/ingestion/src/Ingestion/replay.py file /captures/<file>.jsonl
+ENV CAPTURE_DIR=/captures
+CMD ["python", "/app/ingestion/src/Ingestion/fastf1_client.py"]

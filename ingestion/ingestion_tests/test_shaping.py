@@ -97,6 +97,7 @@ def session_snapshot() -> dict:
                 },
             }
         },
+        "LapCount": {"CurrentLap": 12, "TotalLaps": 71},
         "TimingAppData": {
             "Lines": {
                 "4": {
@@ -473,6 +474,7 @@ def test_session_start(state):
         "session_type": "R",
         "circuit": "Interlagos",
         "started_at": "2025-11-09T17:00:00.000Z",  # 14:00 local at GMT-3
+        "total_laps": 71,
         "source": "f1_livetiming",
         "drivers": [
             {
@@ -567,3 +569,15 @@ def test_envelope_defaults_sent_at_to_now():
 def test_envelope_rejects_what_the_contract_rejects(kind, seq):
     with pytest.raises(ShapeError):
         envelope(kind, seq, {})
+
+
+def test_total_laps_is_null_until_lap_count_arrives():
+    s = FeedState()
+    snapshot = session_snapshot()
+    del snapshot["LapCount"]
+    s.apply_snapshot(snapshot)
+    assert shape_session_start(s)["total_laps"] is None
+    s.apply("LapCount", {"TotalLaps": 71})
+    payload = shape_session_start(s)
+    assert payload["total_laps"] == 71
+    assert_valid(envelope("session_start", 1, payload, TS))

@@ -108,18 +108,23 @@ services:
       context: ..
       dockerfile: docker/ingestion.Dockerfile
     container_name: msd-ingestion
-    # sender.py sends two messages and exits. `unless-stopped` would
-    # restart it forever in a loop. Revisit when ingestion becomes a
-    # long-running service rather than a one-shot sender.
-    restart: "no"
+    # Long-running live client. Its deadman exits the process when the main
+    # loop stalls, and this restart policy is what brings it back.
+    restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy
     environment:
       BACKEND_WS_URL: ws://backend:3369/ingest
       FASTF1_CACHE: /cache
+      # Optional: F1 account for an authenticated feed and archive replays.
+      F1_USERNAME: ${F1_USERNAME:-}
+      F1_PASSWORD: ${F1_PASSWORD:-}
     volumes:
       - fastf1cache:/cache
+      # Raw frames for replay. A named volume, not a bind mount: the image's
+      # unprivileged user owns it. Copy files out with `docker cp`.
+      - captures:/captures
     # Docker's default json-file driver never rotates; cap ingestion's stdout logs.
     logging:
       driver: json-file
@@ -130,3 +135,4 @@ services:
 volumes:
   pgdata:
   fastf1cache:
+  captures:

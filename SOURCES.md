@@ -48,3 +48,11 @@ the format and the explanation requirement.
 - **What it's for:** Merges F1's partial live-timing frames and shapes them
   into contract `session_start` / `timing_update` / `heartbeat` messages
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## ingestion/src/Ingestion/backend_link.py, pipeline.py, replay.py + ingestion_tests/test_backend_link.py
+- **Source:** Claude (Claude Code). Archive download uses FastF1's F1
+  account sign-in (`fastf1.internals.f1account`) against F1's own archive
+- **What it's for:** Non-blocking sender to the backend's `/ingest` socket
+  (seq, ack/nack, heartbeat, reconnect), the glue from F1 frames to it, and
+  replay of captures or archived sessions through the same path
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

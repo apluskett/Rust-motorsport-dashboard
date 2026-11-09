@@ -389,7 +389,11 @@ def _shape_driver(key: str, entry: dict) -> dict | None:
 
 
 def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
-    """A contract ``session_start`` payload from SessionInfo + DriverList."""
+    """A contract ``session_start`` payload from SessionInfo + DriverList.
+
+    ``total_laps`` comes from LapCount and is null until LapCount arrives
+    (and for sessions that have no lap count, like practice).
+    """
     info = state.topic("SessionInfo")
     meeting = info.get("Meeting") if isinstance(info.get("Meeting"), dict) else {}
 
@@ -437,6 +441,7 @@ def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
         if isinstance(circuit_name, str) and circuit_name
         else None,
         "started_at": format_utc(started) if started else None,
+        "total_laps": _int_in(state.topic("LapCount").get("TotalLaps"), 1),
         "source": source,
         "drivers": drivers,
     }

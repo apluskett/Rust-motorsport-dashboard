@@ -101,6 +101,7 @@ belongs to.
     "session_type": "R",
     "circuit": "Bahrain International Circuit",
     "started_at": "2026-10-17T14:00:00.000Z",
+    "total_laps": 57,
     "source": "fastf1",
     "drivers": [
       {
@@ -115,6 +116,14 @@ belongs to.
 ```
 
 `session_type` is one of `FP1`, `FP2`, `FP3`, `Q`, `SQ`, `R`.
+
+`total_laps` (integer or null, optional) is the scheduled race distance
+from F1's `LapCount` feed. The simulator needs it to know how many laps
+are left. It is null until `LapCount` arrives, and for sessions without a
+lap count. Ingestion sends `session_start` again when it changes (e.g. a
+shortened race), and on every reconnect; the backend treats a repeat of
+the same session as an update, not a new session. Added after v1 shipped;
+as an optional field it does not bump `v` (see Versioning).
 
 The driver roster arrives here rather than being inferred from timing
 updates, because `timing_records.driver_id` is a foreign key — the
