@@ -3,7 +3,7 @@ import json
 import pytest
 from backend_link import BackendLink
 from pipeline import Pipeline
-from replay import parse_stream, replay
+from replay import archive_lines, parse_stream, replay
 from test_shaping import VALIDATOR, session_snapshot
 
 SESSION = {
@@ -267,6 +267,25 @@ def test_parse_archive_stream():
         (1.25, {"Lines": {"1": {"Position": "1"}}}),
         (60.0, {"TotalLaps": 71}),
     ]
+
+
+def test_archive_lines_use_heartbeat_for_real_utc():
+    streams = {
+        "Heartbeat": '00:00:10.000{"Utc": "2025-11-09T16:00:10.000Z"}\r\n',
+        "LapCount": '00:00:05.000{"CurrentLap": 1}\r\n',
+        "TimingData": '00:00:02.500{"Lines": {}}\r\n',
+    }
+    lines = archive_lines(2025, streams)
+    assert [line["msg"][0] for line in lines] == ["TimingData", "LapCount"]
+    assert lines[0]["recv"] == "2025-11-09T16:00:02.500000+00:00"
+    assert lines[0]["msg"][2] == "2025-11-09T16:00:02.500Z"
+    assert lines[1]["msg"][2] == "2025-11-09T16:00:05.000Z"
+
+
+def test_archive_lines_without_heartbeat_fall_back():
+    lines = archive_lines(2025, {"LapCount": '00:00:05.000{"CurrentLap": 1}\r\n'})
+    assert lines[0]["recv"] == "2025-01-01T00:00:05+00:00"
+    assert lines[0]["msg"][2] is None
 
 
 def test_replay_paces_from_the_chosen_lap():

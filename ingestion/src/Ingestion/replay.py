@@ -32,7 +32,7 @@ from typing import Any
 import requests
 from backend_link import BackendLink
 from pipeline import Pipeline
-from shaping import parse_utc
+from shaping import format_utc, parse_utc
 
 logger = logging.getLogger(__name__)
 
@@ -119,29 +119,61 @@ def parse_stream(text: str) -> Iterator[tuple[timedelta, dict]]:
             yield offset, payload
 
 
+def stream_anchor(heartbeat: str) -> datetime | None:
+    """The real UTC time at offset zero, from the Heartbeat stream.
+
+    Archive offsets count from when the stream opened; each Heartbeat carries
+    the wall-clock "Utc" at its offset, so Utc - offset pins offset zero.
+    """
+    for offset, payload in parse_stream(heartbeat):
+        try:
+            return parse_utc(payload["Utc"]) - offset
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def archive_lines(year: int, streams: dict[str, str]) -> list[dict]:
+    """Archive .jsonStream texts (by topic) as capture lines in time order.
+
+    With a usable Heartbeat stream, recv and the frame timestamp are real UTC,
+    so recorded_at matches the race. Without one, recv falls back to a fixed
+    base (fine for pacing) and the frame carries no timestamp.
+    """
+    anchor = stream_anchor(streams.get("Heartbeat", ""))
+    if anchor is None:
+        logger.warning("No Heartbeat in the archive; timestamps won't be real UTC")
+    frames: list[tuple[timedelta, str, dict]] = []
+    for topic in ARCHIVE_TOPICS:
+        frames.extend(
+            (offset, topic, payload)
+            for offset, payload in parse_stream(streams.get(topic, ""))
+        )
+    frames.sort(key=lambda f: f[0])  # stable: same-time frames keep topic order
+    base = anchor or datetime(year, 1, 1, tzinfo=UTC)
+    lines = []
+    for offset, topic, payload in frames:
+        when = base + offset
+        stamp = format_utc(when) if anchor else None
+        lines.append(
+            {"recv": when.isoformat(), "kind": "feed", "msg": [topic, payload, stamp]}
+        )
+    return lines
+
+
 def download_archive(year: int, event: str, name: str) -> list[dict]:
     """A session from the archive, as capture-format lines in time order."""
     session = _authed_session()
     path = find_session_path(session, year, event, name)
     logger.info(f"Downloading {path}")
-    frames: list[tuple[timedelta, str, dict]] = []
-    for topic in ARCHIVE_TOPICS:
-        text = _get(session, f"{path}{topic}.jsonStream")
-        frames.extend(
-            (offset, topic, payload) for offset, payload in parse_stream(text)
-        )
-    frames.sort(key=lambda f: f[0])  # stable: same-time frames keep topic order
-    # Offsets are relative to when the stream opened. Any fixed base works for
-    # pacing; a recognisable one makes saved files easy to tell apart.
-    base = datetime(year, 1, 1, tzinfo=UTC)
-    return [
-        {
-            "recv": (base + offset).isoformat(),
-            "kind": "feed",
-            "msg": [topic, payload, None],
-        }
-        for offset, topic, payload in frames
-    ]
+    streams = {
+        topic: _get(session, f"{path}{topic}.jsonStream") for topic in ARCHIVE_TOPICS
+    }
+    try:  # optional: only used to make timestamps real
+        streams["Heartbeat"] = _get(session, f"{path}Heartbeat.jsonStream")
+    except requests.RequestException as e:
+        logger.warning(f"Heartbeat stream unavailable: {e}")
+    return archive_lines(year, streams)
 
 
 def save_capture(lines: Iterable[dict], path: str | Path) -> None:
