@@ -14,6 +14,11 @@
 //!   the car ahead loses `dirty_air_penalty_s`, and can only pass if it is
 //!   at least `overtake_margin_s` quicker that lap.
 //!
+//! - **Pace uncertainty**: `base_lap_s` is an estimate. Each iteration draws
+//!   every car's base pace once from Normal(`base_lap_s`, `base_lap_sd_s`),
+//!   so a pace guessed from one or two laps spreads the outcomes instead of
+//!   deciding the race. Per-lap noise alone averages out over a long stint.
+//!
 //! Iterations run in parallel with rayon. Each iteration has its own RNG
 //! seeded from `seed` and the iteration index, so results are identical for
 //! the same seed no matter how rayon splits the work.
@@ -85,6 +90,10 @@ pub struct DriverState {
     pub gap_to_leader_s: f64,
     /// Lap time on a fresh soft tyre, in seconds.
     pub base_lap_s: f64,
+    /// How unsure `base_lap_s` is (one standard deviation, seconds).
+    /// 0 treats the estimate as exact.
+    #[serde(default)]
+    pub base_lap_sd_s: f64,
     pub compound: Compound,
     pub tyre_age_laps: u32,
     pub pit_stops_remaining: u32,
@@ -287,6 +296,12 @@ fn validate(grid: &[DriverState], config: &SimConfig) -> Result<(), SimError> {
                 reason: "base_lap_s must be a positive number",
             });
         }
+        if !non_negative(d.base_lap_sd_s) {
+            return Err(SimError::InvalidDriver {
+                driver_number: d.driver_number,
+                reason: "base_lap_sd_s must be finite and non-negative",
+            });
+        }
         if !non_negative(d.gap_to_leader_s) {
             return Err(SimError::InvalidDriver {
                 driver_number: d.driver_number,
@@ -304,6 +319,8 @@ struct Car {
     driver: usize,
     /// Race time so far, relative to the leader at the start.
     time_s: f64,
+    /// This iteration's draw of the car's base pace.
+    base_lap_s: f64,
     compound: Compound,
     tyre_age_laps: u32,
     stops_left: u32,
@@ -322,6 +339,7 @@ fn run_race(
         .map(|(i, d)| Car {
             driver: i,
             time_s: d.gap_to_leader_s,
+            base_lap_s: (d.base_lap_s + rng.normal(d.base_lap_sd_s)).max(1.0),
             compound: d.compound,
             tyre_age_laps: d.tyre_age_laps,
             stops_left: d.pit_stops_remaining,
@@ -339,7 +357,7 @@ fn run_race(
             let state = &grid[car.driver];
             let mut lap_s = model.lap_time_s(&CarLap {
                 driver_number: state.driver_number,
-                base_lap_s: state.base_lap_s,
+                base_lap_s: car.base_lap_s,
                 compound: car.compound,
                 tyre_age_laps: car.tyre_age_laps,
                 lap,
@@ -430,6 +448,7 @@ mod tests {
             driver_number: number,
             gap_to_leader_s: gap,
             base_lap_s: base,
+            base_lap_sd_s: 0.0,
             compound: Compound::Medium,
             tyre_age_laps: 5,
             pit_stops_remaining: 0,
@@ -568,6 +587,36 @@ mod tests {
         )
         .unwrap();
         assert!(outcome(&result, 3).win_prob > 0.99);
+    }
+
+    #[test]
+    fn unsure_pace_spreads_the_outcome() {
+        // Same 1 s/lap edge for car 2 both times. Treated as exact, it wins
+        // every race; known only to +/-1.5 s, it should not.
+        let grid = |sd| {
+            let mut g = vec![driver(1, 0.0, 91.0), driver(2, 2.0, 90.0)];
+            g.iter_mut().for_each(|d| d.base_lap_sd_s = sd);
+            g
+        };
+        let config = SimConfig {
+            iterations: 4_000,
+            ..SimConfig::default()
+        };
+        let sure = simulate(&grid(0.0), &config).unwrap();
+        let unsure = simulate(&grid(1.5), &config).unwrap();
+        assert!(outcome(&sure, 2).win_prob > 0.99);
+        let p = outcome(&unsure, 2).win_prob;
+        assert!(p > 0.55 && p < 0.9, "win prob {p}");
+    }
+
+    #[test]
+    fn negative_pace_sd_is_rejected() {
+        let mut grid = vec![driver(1, 0.0, 90.0)];
+        grid[0].base_lap_sd_s = -0.1;
+        assert!(matches!(
+            simulate(&grid, &SimConfig::default()),
+            Err(SimError::InvalidDriver { .. })
+        ));
     }
 
     #[test]
@@ -796,6 +845,7 @@ mod tests {
                 driver_number: n,
                 gap_to_leader_s: gap,
                 base_lap_s: base,
+                base_lap_sd_s: 0.0,
                 compound,
                 tyre_age_laps: age,
                 pit_stops_remaining: stops,

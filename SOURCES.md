@@ -56,3 +56,13 @@ the format and the explanation requirement.
   (seq, ack/nack, heartbeat, reconnect), the glue from F1 frames to it, and
   replay of captures or archived sessions through the same path
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## backend/src/simulation/monte_carlo.rs — pace uncertainty
+- **Source:** Claude (Claude Code), at the team's request, after replaying
+  the 2025 São Paulo GP archive showed 100% predictions built on
+  safety-car laps
+- **What it's for:** `DriverState::base_lap_sd_s`: each iteration draws
+  every car's base pace once from Normal(`base_lap_s`, `base_lap_sd_s`), so
+  a pace estimated from one or two laps spreads the outcomes instead of
+  deciding the race. 0 keeps the old behaviour (and seeded results)
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
