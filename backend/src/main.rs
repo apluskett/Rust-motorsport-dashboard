@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod app;
 mod db_writer;
 mod race_state;
 mod simulation;
 
+use crate::app::AppState;
+use crate::race_state::live::LiveError;
 use crate::race_state::state::{RaceMessage, RaceState, SessionStart, TrackStatus};
 
 use axum::{
@@ -74,11 +77,12 @@ async fn health_handler() -> &'static str {
     "OK"
 }
 
-async fn ingest_handler(ws: WebSocketUpgrade, State(pool): State<PgPool>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, pool))
+async fn ingest_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
+async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    let pool: PgPool = state.pool.clone();
     let mut session_id: Option<i64> = None;
 
     println!("WebSocket client connected");
@@ -170,6 +174,30 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                                     continue;
                                 }
                             };
+
+                        // Update the live race before persisting, so a database
+                        // outage doesn't stop predictions.
+                        let applied = {
+                            let mut live = state.live.write().await;
+                            let result = live.apply_timing(&race_state);
+                            if result.is_ok() {
+                                state.sim_trigger.send_replace(live.version);
+                            }
+                            result
+                        };
+                        if let Err(LiveError::UnknownDriver(number)) = applied {
+                            eprintln!("Unknown driver {number} in timing_update seq {seq}");
+
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "unknown_driver_number"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
 
                         let lap: i16 = race_state
                             .lap_number
@@ -352,6 +380,11 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                         }
 
                         session_id = Some(new_session_id);
+                        {
+                            let mut live = state.live.write().await;
+                            live.apply_session(new_session_id, &start);
+                            state.sim_trigger.send_replace(live.version);
+                        }
                         println!(
                             "Started session {} with {} drivers",
                             new_session_id,
@@ -450,11 +483,18 @@ async fn main() {
 
     println!("Connected to PostgreSQL");
 
+    let (state, sim_rx) = AppState::new(pool);
+    tokio::spawn(simulation::runner::run(
+        state.clone(),
+        simulation::runner::RunnerSettings::from_env(),
+        sim_rx,
+    ));
+
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
-        .with_state(pool);
+        .with_state(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
 

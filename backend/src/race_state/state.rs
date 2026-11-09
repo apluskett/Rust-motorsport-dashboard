@@ -210,4 +210,22 @@ mod tests {
             .expect("total_laps parses");
         assert_eq!(with.total_laps, Some(71));
     }
+
+    #[test]
+    fn test_contract_examples_parse() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/examples");
+        for name in ["session_start.json", "timing_update.json", "heartbeat.json"] {
+            let text = std::fs::read_to_string(format!("{dir}/{name}")).expect("example exists");
+            let message: RaceMessage = serde_json::from_str(&text).expect(name);
+            match message.message_type.as_str() {
+                "session_start" => {
+                    serde_json::from_value::<SessionStart>(message.payload).expect(name);
+                }
+                "timing_update" => {
+                    serde_json::from_value::<RaceState>(message.payload).expect(name);
+                }
+                _ => {}
+            }
+        }
+    }
 }

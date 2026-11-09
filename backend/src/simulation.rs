@@ -1,5 +1,7 @@
+pub mod grid;
 mod machine_learning_handler;
-mod monte_carlo;
+pub mod monte_carlo;
+pub mod runner;
 
 use machine_learning_handler::Model;
 

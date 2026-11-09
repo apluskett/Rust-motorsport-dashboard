@@ -77,3 +77,13 @@ the format and the explanation requirement.
   of race pace. The link keeps the session's flag history and resends it on
   every connection so a reconnect never loses a safety-car period
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## Backend live race + simulation runner (Sprint 5)
+- **Files:** `backend/src/race_state/live.rs`, `backend/src/simulation/grid.rs`,
+  `backend/src/simulation/runner.rs`, `backend/src/app.rs`,
+  `backend/src/api/ws.rs` (rewritten), wiring in `backend/src/main.rs`
+- **Source:** Claude (Claude Code), at the team's request (see the PR)
+- **What it's for:** Live race state from validated timing updates, live state
+  turned into the Monte Carlo grid, the loop that runs the engine and
+  publishes each prediction to `predictions.jsonl`, `/ws` and Postgres
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
