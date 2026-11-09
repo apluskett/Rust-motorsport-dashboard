@@ -10,6 +10,8 @@ mod templates;
 mod track;
 mod view;
 mod routes;
+mod live_updates;
+mod ws_test;
 
 use axum::{Router, routing::get};
 use maud::Markup;
