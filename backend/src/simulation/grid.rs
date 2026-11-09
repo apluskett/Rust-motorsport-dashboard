@@ -7,9 +7,19 @@
 
 use super::monte_carlo::{Compound, DriverState};
 
-/// Laps slower than this multiple of the driver's best recent lap are left
-/// out of the pace estimate (safety car, traffic, a mistake).
+/// Laps slower than this multiple of the field's best recent lap are left
+/// out of the pace estimate (safety car, traffic, a mistake). Measured
+/// against the field, not the car's own best: behind a safety car every one
+/// of a car's laps is slow, so its own best filters nothing.
 const SLOW_LAP_FACTOR: f64 = 1.07;
+/// How far apart cars' race pace typically is (one SD, seconds/lap). The
+/// prior that thin evidence is pulled toward the field median with.
+const PACE_PRIOR_SD_S: f64 = 0.8;
+/// Lap-to-lap spread assumed for a car with a single clean lap.
+const SINGLE_LAP_SD_S: f64 = 1.0;
+/// Least lap-to-lap spread believed, so a few near-identical laps can't
+/// claim near-certainty.
+const MIN_LAP_SD_S: f64 = 0.3;
 /// Gap added behind the car ahead when a car's own gap is unknown.
 const UNKNOWN_GAP_FILL_S: f64 = 1.0;
 
@@ -64,24 +74,43 @@ pub fn parse_compound(text: Option<&str>) -> Option<Compound> {
     }
 }
 
-/// Typical clean lap in seconds: the median of recent laps, ignoring any
-/// slower than SLOW_LAP_FACTOR x the best of them.
-pub fn typical_lap_s(laps_ms: &[i64]) -> Option<f64> {
-    let best = *laps_ms.iter().filter(|&&ms| ms > 0).min()?;
-    let limit = best as f64 * SLOW_LAP_FACTOR;
-    let mut clean: Vec<i64> = laps_ms
+/// A car's clean laps, summarised.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LapSample {
+    /// Median clean lap, seconds.
+    pub typical_s: f64,
+    /// Lap-to-lap spread, seconds (floored; assumed when n = 1).
+    pub sd_s: f64,
+    pub n: usize,
+}
+
+/// The car's laps within SLOW_LAP_FACTOR of `field_best_ms`; None if none.
+pub fn lap_sample(laps_ms: &[i64], field_best_ms: i64) -> Option<LapSample> {
+    let limit = field_best_ms as f64 * SLOW_LAP_FACTOR;
+    let mut clean: Vec<f64> = laps_ms
         .iter()
-        .copied()
-        .filter(|&ms| ms > 0 && ms as f64 <= limit)
+        .filter(|&&ms| ms > 0 && ms as f64 <= limit)
+        .map(|&ms| ms as f64 / 1000.0)
         .collect();
-    clean.sort_unstable();
-    let mid = clean.len() / 2;
-    let median_ms = if clean.len() % 2 == 1 {
-        clean[mid] as f64
+    let n = clean.len();
+    let typical_s = median(&mut clean)?;
+    let sd_s = if n < 2 {
+        SINGLE_LAP_SD_S
     } else {
-        (clean[mid - 1] + clean[mid]) as f64 / 2.0
+        let mean = clean.iter().sum::<f64>() / n as f64;
+        let var = clean.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        var.sqrt().max(MIN_LAP_SD_S)
     };
-    Some(median_ms / 1000.0)
+    Some(LapSample { typical_s, sd_s, n })
+}
+
+/// Normal-normal update: the car's own estimate (standard error `se`)
+/// combined with the field prior. Returns (estimate, its SD). Few or
+/// scattered laps stay near the field; many consistent laps keep their own.
+fn shrink(own: f64, se: f64, prior: f64) -> (f64, f64) {
+    let (tau2, se2) = (PACE_PRIOR_SD_S.powi(2), se.powi(2));
+    let weight = tau2 / (tau2 + se2);
+    (prior + weight * (own - prior), (tau2 * se2 / (tau2 + se2)).sqrt())
 }
 
 fn median(values: &mut [f64]) -> Option<f64> {
@@ -135,36 +164,48 @@ pub fn build_grid(
     // Base pace: typical lap minus what the current tyre costs. An
     // approximation (the recent laps were on slightly younger tyres), but
     // it keeps compound and wear effects in the engine where they belong.
-    let bases: Vec<Option<f64>> = running
+    let field_best_ms = running
+        .iter()
+        .flat_map(|d| d.recent_laps_ms.iter().copied())
+        .filter(|&ms| ms > 0)
+        .min()
+        .ok_or(GridError::NoLapTimes)?;
+    let samples: Vec<Option<LapSample>> = running
+        .iter()
+        .map(|d| lap_sample(&d.recent_laps_ms, field_best_ms))
+        .collect();
+    let own_bases: Vec<Option<(f64, f64)>> = samples
         .iter()
         .zip(&tyres)
-        .map(|(d, &(compound, age))| {
-            let lap = typical_lap_s(&d.recent_laps_ms)?;
-            let base =
-                lap - compound.pace_offset_s() - compound.degradation_s_per_lap() * f64::from(age);
-            (base.is_finite() && base > 0.0).then_some(base)
+        .map(|(sample, &(compound, age))| {
+            let s = (*sample)?;
+            let base = s.typical_s
+                - compound.pace_offset_s()
+                - compound.degradation_s_per_lap() * f64::from(age);
+            let se = s.sd_s / (s.n as f64).sqrt();
+            (base.is_finite() && base > 0.0).then_some((base, se))
         })
         .collect();
-    let field_base = median(&mut bases.iter().flatten().copied().collect::<Vec<_>>())
+    let field_base = median(&mut own_bases.iter().flatten().map(|b| b.0).collect::<Vec<_>>())
         .ok_or(GridError::NoLapTimes)?;
-    let field_lap_s = running
-        .iter()
-        .filter_map(|d| typical_lap_s(&d.recent_laps_ms))
-        .collect::<Vec<_>>();
-    let field_lap_s = median(&mut field_lap_s.clone()).unwrap_or(field_base);
+    let mut typical: Vec<f64> = samples.iter().flatten().map(|s| s.typical_s).collect();
+    let field_lap_s = median(&mut typical).unwrap_or(field_base);
 
     let mut grid = Vec::with_capacity(running.len());
     let mut prev_gap_s = 0.0_f64;
     for (i, d) in running.iter().enumerate() {
         let (compound, tyre_age_laps) = tyres[i];
 
-        let base_lap_s = bases[i].unwrap_or_else(|| {
-            notes.push(format!(
-                "#{}: no clean laps, using field median pace",
-                d.driver_number
-            ));
-            field_base
-        });
+        let (base_lap_s, base_lap_sd_s) = match own_bases[i] {
+            Some((own, se)) => shrink(own, se, field_base),
+            None => {
+                notes.push(format!(
+                    "#{}: no clean laps, using field median pace",
+                    d.driver_number
+                ));
+                (field_base, PACE_PRIOR_SD_S)
+            }
+        };
 
         let gap_s = match d.gap_to_leader_ms {
             Some(ms) if ms >= 0 => ms as f64 / 1000.0,
@@ -196,6 +237,7 @@ pub fn build_grid(
             driver_number: d.driver_number,
             gap_to_leader_s: gap_s,
             base_lap_s,
+            base_lap_sd_s,
             compound,
             tyre_age_laps,
             pit_stops_remaining,
@@ -227,11 +269,44 @@ mod tests {
     }
 
     #[test]
-    fn typical_lap_ignores_slow_laps() {
+    fn lap_sample_drops_laps_slow_against_the_field() {
         // 95 s safety-car lap is out; median of the rest.
-        assert_eq!(typical_lap_s(&[72_000, 95_000, 71_000, 71_500]), Some(71.5));
-        assert_eq!(typical_lap_s(&[72_000, 71_000]), Some(71.5));
-        assert_eq!(typical_lap_s(&[]), None);
+        let s = lap_sample(&[72_000, 95_000, 71_000, 71_500], 71_000).unwrap();
+        assert_eq!((s.typical_s, s.n), (71.5, 3));
+        assert!((s.sd_s - 0.5).abs() < 1e-9);
+        // All slow against the field: nothing usable, even though the
+        // car's own laps agree with each other.
+        assert_eq!(lap_sample(&[95_000, 96_000], 71_000), None);
+        assert_eq!(lap_sample(&[], 71_000), None);
+        // One lap: spread is assumed, not measured.
+        assert_eq!(lap_sample(&[71_000], 71_000).unwrap().sd_s, SINGLE_LAP_SD_S);
+    }
+
+    #[test]
+    fn thin_evidence_stays_near_the_field_and_stays_unsure() {
+        let field = |laps: &[i64]| {
+            build_grid(
+                &[
+                    car(4, 1, 0, laps),
+                    car(44, 2, 1_000, &[72_000, 72_000, 72_000]),
+                    car(1, 3, 2_000, &[72_000, 72_000, 72_000]),
+                ],
+                Some(71),
+                10,
+            )
+            .unwrap()
+            .grid[0]
+                .clone()
+        };
+        // Same 1 s/lap edge, from one lap and from five consistent ones.
+        let one = field(&[71_000]);
+        let five = field(&[71_000, 71_000, 71_100, 70_900, 71_000]);
+        let own = 71.0 - 0.4 - 0.05 * 10.0;
+        let prior = own + 1.0;
+        assert!(one.base_lap_s > own && one.base_lap_s < prior);
+        assert!(five.base_lap_s < one.base_lap_s, "more laps, closer to own pace");
+        assert!(five.base_lap_sd_s < one.base_lap_sd_s);
+        assert!(one.base_lap_sd_s < PACE_PRIOR_SD_S);
     }
 
     #[test]
@@ -246,9 +321,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![4, 44]
         );
-        let leader = &plan.grid[0];
-        // 71.0 - 0.4 (medium) - 0.05 * 10 laps
-        assert!((leader.base_lap_s - 70.1).abs() < 1e-9);
+        let (leader, second) = (&plan.grid[0], &plan.grid[1]);
+        // Own: 71.0 - 0.4 (medium) - 0.05 * 10 laps = 70.1; one lap each,
+        // so both are pulled toward the field median (70.6) by the same amount.
+        assert!(leader.base_lap_s > 70.1 && leader.base_lap_s < 70.6);
+        assert!((leader.base_lap_s + second.base_lap_s - 2.0 * 70.6).abs() < 1e-9);
         assert_eq!(plan.grid[1].gap_to_leader_s, 1.5);
         assert!(plan.notes.is_empty());
     }

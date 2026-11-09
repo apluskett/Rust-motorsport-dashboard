@@ -87,3 +87,16 @@ the format and the explanation requirement.
   turned into the Monte Carlo grid, the loop that runs the engine and
   publishes each prediction to `predictions.jsonl`, `/ws` and Postgres
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## Pace estimate and pit counting on real data (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (lap filter, `lap_sample`,
+  `shrink`), `backend/src/race_state/live.rs` (`race_started`)
+- **Source:** Claude (Claude Code), at the team's request, after replaying
+  the 2025 São Paulo GP archive. The shrinkage is the standard
+  normal-normal (conjugate Gaussian) update: a car's own pace estimate
+  combined with the field median as a prior, weighted by their variances
+- **What it's for:** Clean laps measured against the field's best, not the
+  car's own; thin evidence pulled toward the field and handed to the engine
+  as `base_lap_sd_s`; pre-race pit-lane trips (reconnaissance laps, a
+  pit-lane start) no longer counted as stops
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

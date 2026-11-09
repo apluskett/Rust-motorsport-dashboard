@@ -70,6 +70,9 @@ pub struct LiveRace {
     /// Bumped on every change. The simulator uses it to tell whether
     /// anything is new since its last run.
     pub version: u64,
+    /// Some car has a completed-lap count: the race is under way. F1 sends
+    /// no lap count before the leader first crosses the line.
+    pub race_started: bool,
 }
 
 impl LiveRace {
@@ -81,6 +84,7 @@ impl LiveRace {
     pub fn apply_session(&mut self, session_id: i64, start: &SessionStart) {
         if self.session_id != Some(session_id) {
             self.drivers.clear();
+            self.race_started = false;
         }
         self.session_id = Some(session_id);
         self.session = Some(SessionMeta {
@@ -111,11 +115,16 @@ impl LiveRace {
         if !self.roster.contains_key(&update.driver_number) {
             return Err(LiveError::UnknownDriver(update.driver_number));
         }
+        if update.lap_number.is_some() {
+            self.race_started = true;
+        }
         let car = self.drivers.entry(update.driver_number).or_default();
 
         // Count pit entries on the rising edge only: the flag stays set for
-        // every update while the car is in the pit lane.
-        if update.pit_in && !car.pit_in {
+        // every update while the car is in the pit lane. Before the start,
+        // cars leave and re-enter the pit lane on reconnaissance laps (and a
+        // pit-lane starter sits there); none of that is a stop.
+        if update.pit_in && !car.pit_in && self.race_started {
             car.pit_stops += 1;
         }
         if (update.pit_in && !car.pit_in) || (update.pit_out && !car.pit_out) {
@@ -289,6 +298,31 @@ mod tests {
         assert_eq!(car.pit_stops, 1);
         assert_eq!(Vec::from(car.recent_laps_ms.clone()), vec![72_000, 71_500]);
         assert_eq!(car.last_lap_time_ms, Some(71_500));
+    }
+
+    #[test]
+    fn pre_race_pit_lane_trips_are_not_stops() {
+        let mut race = race();
+        let pre_race = |pit_in| RaceState {
+            lap_number: None,
+            pit_in,
+            ..update(4)
+        };
+        // Garage, out for a reconnaissance lap, back in, out to the grid.
+        for flag in [true, false, true, false] {
+            race.apply_timing(&pre_race(flag)).unwrap();
+        }
+        assert_eq!(race.drivers[&4].pit_stops, 0);
+        assert!(!race.race_started);
+
+        // The leader completes lap 1; now a pit entry is a stop.
+        race.apply_timing(&update(44)).unwrap();
+        race.apply_timing(&RaceState {
+            pit_in: true,
+            ..update(4)
+        })
+        .unwrap();
+        assert_eq!(race.drivers[&4].pit_stops, 1);
     }
 
     #[test]
