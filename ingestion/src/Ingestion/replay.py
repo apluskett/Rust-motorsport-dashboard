@@ -12,8 +12,10 @@ Two sources, one replay path:
       --save captures/2025-sao-paulo-race.jsonl --speed 20
 
 Frames before --from-lap are sent without waiting, so a race replay doesn't
-spend its first hour on the pre-race build-up. --speed 0 sends everything
-as fast as the backend acks it.
+spend its first hour on the pre-race build-up. Use --from-lap 2 for a race:
+F1's LapCount already says lap 1 before the start, so the default of 1
+starts pacing during the build-up. --speed 0 sends everything as fast as
+the backend acks it.
 """
 
 from __future__ import annotations
