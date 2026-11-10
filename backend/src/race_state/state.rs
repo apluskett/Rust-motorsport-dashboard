@@ -67,6 +67,9 @@ pub struct SessionStart {
     pub session_type: String,
     pub circuit: Option<String>,
     pub started_at: Option<String>,
+    /// Optional in the contract (added after v1), so absent means unknown.
+    #[serde(default)]
+    pub total_laps: Option<u32>,
     pub source: String,
     pub drivers: Vec<SessionDriver>,
 }
@@ -191,5 +194,20 @@ mod tests {
         }"#;
 
         assert!(serde_json::from_str::<SessionStart>(json).is_err());
+    }
+
+    #[test]
+    fn test_session_start_total_laps_is_optional() {
+        let base = r#""season": 2025, "event_name": "São Paulo Grand Prix",
+            "session_type": "R", "circuit": null, "started_at": null,
+            "source": "test", "drivers": []"#;
+
+        let without: SessionStart =
+            serde_json::from_str(&format!("{{{base}}}")).expect("total_laps may be absent");
+        assert_eq!(without.total_laps, None);
+
+        let with: SessionStart = serde_json::from_str(&format!("{{{base}, \"total_laps\": 71}}"))
+            .expect("total_laps parses");
+        assert_eq!(with.total_laps, Some(71));
     }
 }
