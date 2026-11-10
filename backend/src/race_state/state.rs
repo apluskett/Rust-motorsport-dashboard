@@ -28,6 +28,37 @@ pub struct RaceMessage {
     pub payload: serde_json::Value,
 }
 
+/// The whole-track flag state, from a `track_status` message. Lasts until
+/// the next one. See DATA_CONTRACT.md.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackStatus {
+    pub recorded_at: String,
+    pub status: FlagState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagState {
+    Green,
+    /// A yellow somewhere on track; the field is still racing.
+    Yellow,
+    SafetyCar,
+    Red,
+    Vsc,
+    VscEnding,
+}
+
+impl FlagState {
+    /// True when the whole field is slowed, so lap times are not race pace.
+    pub fn neutralised(self) -> bool {
+        matches!(
+            self,
+            Self::SafetyCar | Self::Red | Self::Vsc | Self::VscEnding
+        )
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionStart {
@@ -126,6 +157,24 @@ mod tests {
         assert_eq!(session.drivers.len(), 2);
         assert_eq!(session.drivers[0].driver_number, 44);
         assert_eq!(session.drivers[0].code.as_deref(), Some("HAM"));
+    }
+
+    #[test]
+    fn test_track_status_json() {
+        let status: TrackStatus = serde_json::from_str(
+            r#"{"recorded_at": "2025-11-09T17:04:58.190Z", "status": "safety_car"}"#,
+        )
+        .expect("Failed to parse track_status payload");
+        assert_eq!(status.status, FlagState::SafetyCar);
+        assert!(status.status.neutralised());
+        assert!(!FlagState::Yellow.neutralised());
+        assert!(!FlagState::Green.neutralised());
+    }
+
+    #[test]
+    fn test_track_status_rejects_unknown_status() {
+        let json = r#"{"recorded_at": "2025-11-09T17:04:58.190Z", "status": "sc"}"#;
+        assert!(serde_json::from_str::<TrackStatus>(json).is_err());
     }
 
     #[test]

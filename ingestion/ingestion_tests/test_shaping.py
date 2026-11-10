@@ -25,6 +25,7 @@ from shaping import (
     parse_gap_ms,
     shape_session_start,
     shape_timing_update,
+    shape_track_status,
 )
 
 SCHEMA_PATH = Path(__file__).parents[2] / "contracts" / "race_update.schema.json"
@@ -581,3 +582,33 @@ def test_total_laps_is_null_until_lap_count_arrives():
     payload = shape_session_start(s)
     assert payload["total_laps"] == 71
     assert_valid(envelope("session_start", 1, payload, TS))
+
+
+# --- Track status ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("1", "green"),
+        ("2", "yellow"),
+        ("4", "safety_car"),
+        ("5", "red"),
+        ("6", "vsc"),
+        ("7", "vsc_ending"),
+    ],
+)
+def test_track_status_codes(state, code, status):
+    state.apply("TrackStatus", {"Status": code, "Message": "whatever"})
+    payload = shape_track_status(state, TS)
+    assert payload == {"recorded_at": "2025-11-09T17:22:31.201Z", "status": status}
+    assert_valid(envelope("track_status", 7, payload))
+
+
+@pytest.mark.parametrize("code", ["3", "99", None])
+def test_unknown_track_status_code_raises(code):
+    s = FeedState()
+    if code is not None:
+        s.apply("TrackStatus", {"Status": code})
+    with pytest.raises(ShapeError):
+        shape_track_status(s, TS)

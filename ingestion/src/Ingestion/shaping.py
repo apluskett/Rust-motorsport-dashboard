@@ -8,8 +8,8 @@ two steps:
 1. ``FeedState.apply(topic, payload)`` merges a frame into the running state
    and returns the drivers it meaningfully changed, plus anything that just
    *happened* (a sector or lap completed) as a ``LapEvent``.
-2. ``shape_timing_update`` / ``shape_session_start`` read that state and build
-   payloads that match ``contracts/race_update.schema.json``. ``envelope``
+2. ``shape_timing_update`` / ``shape_session_start`` / ``shape_track_status``
+   read that state and build payloads that match ``contracts/race_update.schema.json``. ``envelope``
    wraps a payload for the wire.
 
 Everything here is pure: no network, no clock unless you omit ``sent_at``, and
@@ -40,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 CONTRACT_VERSION = 1
-MESSAGE_TYPES = ("session_start", "timing_update", "heartbeat")
+MESSAGE_TYPES = ("session_start", "timing_update", "track_status", "heartbeat")
 DEFAULT_SOURCE = "f1_livetiming"
 
 # SessionInfo "Name" -> contract session_type. F1 renamed Sprint Qualifying
@@ -57,6 +57,18 @@ SESSION_TYPES = {
 }
 
 COMPOUNDS = {"SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"}
+
+# TrackStatus "Status" code -> contract track_status value. F1 has no code 3.
+# Codes checked against the 2025 Sao Paulo race archive (1, 2, 4, 6, 7) and
+# FastF1's track status docs (5, red flag).
+TRACK_STATUSES = {
+    "1": "green",
+    "2": "yellow",
+    "4": "safety_car",
+    "5": "red",
+    "6": "vsc",
+    "7": "vsc_ending",
+}
 
 # Fields whose change is worth a timing_update. Anything else in a TimingData
 # line (mini-sector Segments, speed traps, BestLapTime...) changes many times a
@@ -445,6 +457,20 @@ def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
         "source": source,
         "drivers": drivers,
     }
+
+
+def shape_track_status(state: FeedState, recorded_at: str | datetime) -> dict:
+    """A contract ``track_status`` payload: the whole-track flag state.
+
+    Taken from TrackStatus, not RaceControlMessages: TrackStatus is one code
+    for the whole track, sent only when it changes, while race control also
+    carries sector flags, penalties and track limits.
+    """
+    code = state.topic("TrackStatus").get("Status")
+    status = TRACK_STATUSES.get(str(code)) if code is not None else None
+    if status is None:
+        raise ShapeError(f"unknown TrackStatus code {code!r}")
+    return {"recorded_at": format_utc(recorded_at), "status": status}
 
 
 def heartbeat_payload() -> dict:

@@ -66,3 +66,14 @@ the format and the explanation requirement.
   a pace estimated from one or two laps spreads the outcomes instead of
   deciding the race. 0 keeps the old behaviour (and seeded results)
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## track_status message: shaping.py, pipeline.py, backend_link.py, replay.py, backend/src/main.rs, backend/src/race_state/state.rs, contracts/
+- **Source:** Claude (Claude Code). F1 TrackStatus codes checked against
+  the 2025 São Paulo race archive (codes 1, 2, 4, 6, 7) and FastF1's track
+  status docs (code 5)
+- **What it's for:** Carries the whole-track flag state (green, yellow,
+  safety car, VSC, red) from F1's TrackStatus feed to the backend as a new
+  contract message, so laps run behind a safety car or VSC can be left out
+  of race pace. The link keeps the session's flag history and resends it on
+  every connection so a reconnect never loses a safety-car period
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "track_status",
+  "seq": 1490,
+  "sent_at": "2025-11-09T17:04:58.214Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:04:58.190Z",
+    "status": "safety_car"
+  }
+}

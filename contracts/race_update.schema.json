@@ -10,7 +10,7 @@
     "v": { "type": "integer", "const": 1 },
     "type": {
       "type": "string",
-      "enum": ["session_start", "timing_update", "heartbeat"]
+      "enum": ["session_start", "timing_update", "track_status", "heartbeat"]
     },
     "seq": { "type": "integer", "minimum": 1 },
     "sent_at": { "type": "string", "format": "date-time" },
@@ -24,6 +24,10 @@
     {
       "if": { "properties": { "type": { "const": "timing_update" } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/timingUpdate" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "track_status" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/trackStatus" } } }
     },
     {
       "if": { "properties": { "type": { "const": "heartbeat" } } },
@@ -99,6 +103,19 @@
         "tyre_age_laps": { "type": ["integer", "null"], "minimum": 0 },
         "pit_in": { "type": "boolean" },
         "pit_out": { "type": "boolean" }
+      }
+    },
+
+    "trackStatus": {
+      "type": "object",
+      "required": ["recorded_at", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "status": {
+          "type": "string",
+          "enum": ["green", "yellow", "safety_car", "red", "vsc", "vsc_ending"]
+        }
       }
     },
 

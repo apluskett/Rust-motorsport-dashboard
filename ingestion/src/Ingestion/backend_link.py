@@ -6,10 +6,17 @@ return at once; a worker thread owns the socket. If the backend is slow or
 down, the queue fills and the *oldest* updates are dropped (newer timing data
 supersedes older), counted in ``stats``.
 
+``submit_track_status`` is kept apart from that queue. Flag changes are rare
+(about ten a race) and each one matters: losing a safety-car start would let
+neutralised laps count as race pace. So the session's whole track-status
+history is kept and sent in full on every connection, after
+``session_start``; the backend treats a repeat as the same change.
+
 Per the contract (Project-Manual/DATA_CONTRACT.md):
 - ``seq`` starts at 1 on every new connection.
 - ``session_start`` goes first on every connection, before any
-  ``timing_update``, and again whenever the session changes.
+  ``timing_update`` or ``track_status``, and again whenever the session
+  changes.
 - A ``heartbeat`` goes out after ``heartbeat_s`` with nothing else sent.
 - Every message is acked or nacked. A nack is logged and counted; it does not
   stop the link. A message whose reply never arrives is resent on the next
@@ -59,6 +66,12 @@ class BackendLink:
         self._lock = threading.Lock()
         self._session: dict | None = None
         self._session_version = 0
+        self._session_key: tuple | None = None
+        # Every track_status this session, oldest first. The epoch changes when
+        # the list is cleared for a new session, so a connection that was
+        # part-way through the old list starts over.
+        self._track: list[dict] = []
+        self._track_epoch = 0
         self._inflight: dict | None = None  # a timing payload sent but not answered
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -70,9 +83,27 @@ class BackendLink:
     def set_session(self, payload: dict) -> None:
         """The current session. Sent first on every connection, and right away
         on the current one when it changes."""
+        key = (
+            payload.get("season"),
+            payload.get("event_name"),
+            payload.get("session_type"),
+        )
         with self._lock:
+            if self._session_key is not None and key != self._session_key:
+                # A different session: the old flag history doesn't apply.
+                # (Not on the first session: F1 sends TrackStatus before the
+                # driver list, so statuses from before it are this session's.)
+                self._track = []
+                self._track_epoch += 1
+            self._session_key = key
             self._session = payload
             self._session_version += 1
+
+    def submit_track_status(self, payload: dict) -> None:
+        """A change in the whole-track flag state. Never dropped; see module
+        doc. One that arrives before the session is held until it starts."""
+        with self._lock:
+            self._track.append(payload)
 
     def submit_timing(self, payload: dict) -> None:
         if self._session is None:
@@ -141,6 +172,7 @@ class BackendLink:
             self._backoff.reset()
             seq = 0
             sent_version = None
+            track_epoch, track_sent = None, 0
 
             def send(kind: str, payload: dict) -> None:
                 nonlocal seq
@@ -154,6 +186,15 @@ class BackendLink:
                 if session is not None and version != sent_version:
                     send("session_start", session)
                     sent_version = version
+
+                if sent_version is not None:
+                    with self._lock:
+                        if self._track_epoch != track_epoch:
+                            track_epoch, track_sent = self._track_epoch, 0
+                        unsent = self._track[track_sent:]
+                    for status in unsent:
+                        send("track_status", status)
+                        track_sent += 1
 
                 if self._inflight is None:
                     try:

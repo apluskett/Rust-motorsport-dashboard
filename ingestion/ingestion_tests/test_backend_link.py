@@ -213,6 +213,92 @@ def test_nacks_are_counted_and_do_not_stop_the_link():
     assert link.pending() == 0
 
 
+def track(status, at="2025-11-09T17:04:58.190Z"):
+    return {"recorded_at": at, "status": status}
+
+
+def test_track_status_follows_session_start_and_is_never_dropped():
+    sock = None
+
+    def factory(link):
+        nonlocal sock
+        sock = FakeSocket(link, script=stop_when_empty)
+        return sock
+
+    link = make_link([factory], max_queue=1)
+    link.set_session(SESSION)
+    link.submit_track_status(track("safety_car"))
+    for n in (1, 2, 3):  # overflows the timing queue
+        link.submit_timing(timing(n))
+    link.run(max_connections=1)
+    assert [m["type"] for m in sock.sent] == [
+        "session_start",
+        "track_status",
+        "timing_update",
+    ]
+    assert link.stats["acked_track_status"] == 1
+
+
+def test_reconnect_resends_the_whole_track_status_history():
+    socks = []
+
+    def dropping(link):
+        socks.append(FakeSocket(link, fail_after=3))
+        return socks[-1]
+
+    def healthy(link):
+        socks.append(FakeSocket(link, script=stop_when_empty))
+        return socks[-1]
+
+    link = make_link([dropping, healthy])
+    link.set_session(SESSION)
+    link.submit_track_status(track("safety_car", "2025-11-09T17:04:58.190Z"))
+    link.submit_track_status(track("green", "2025-11-09T17:11:42.000Z"))
+    link.submit_timing(timing(1))
+    link.run(max_connections=2)
+
+    def statuses(sock):
+        return [
+            m["payload"]["status"] for m in sock.sent if m["type"] == "track_status"
+        ]
+
+    assert statuses(socks[0]) == ["safety_car", "green"]
+    assert statuses(socks[1]) == ["safety_car", "green"]
+    assert socks[1].sent[0]["type"] == "session_start"
+
+
+def test_a_new_session_starts_a_new_track_status_history():
+    link = make_link([])
+    link.set_session(SESSION)
+    link.submit_track_status(track("red"))
+    link.set_session({**SESSION, "total_laps": 60})  # same session, updated
+    assert len(link._track) == 1
+    link.set_session({**SESSION, "event_name": "Next GP"})
+    assert link._track == []
+
+
+def test_track_status_before_the_first_session_waits_for_it():
+    # F1 sends TrackStatus before DriverList, so before there is a session.
+    sock = None
+
+    def factory(link):
+        nonlocal sock
+        sock = FakeSocket(link, script=stop_when_empty)
+        return sock
+
+    link = make_link([factory])
+    link.submit_track_status(track("safety_car"))
+    link.set_session(SESSION)
+    link.submit_timing(timing(1))
+    link.run(max_connections=1)
+    assert [m["type"] for m in sock.sent] == [
+        "session_start",
+        "track_status",
+        "timing_update",
+    ]
+    assert link.stats["dropped_no_session"] == 0
+
+
 # --- Pipeline and replay ---------------------------------------------------
 
 
@@ -220,12 +306,16 @@ class RecordingSink:
     def __init__(self):
         self.sessions = []
         self.updates = []
+        self.track = []
 
     def set_session(self, payload):
         self.sessions.append(payload)
 
     def submit_timing(self, payload):
         self.updates.append(payload)
+
+    def submit_track_status(self, payload):
+        self.track.append(payload)
 
 
 def test_pipeline_sends_session_once_and_updates_per_change():
@@ -320,3 +410,29 @@ def test_replay_paces_from_the_chosen_lap():
     # The 10 minutes before lap 1 were not waited out; 20 s and 10 s at 10x were.
     assert waits == pytest.approx([2.0, 1.0])
     assert sink.sessions[-1]["total_laps"] == 71
+
+
+def test_pipeline_sends_track_status_only_when_it_changes():
+    sink = RecordingSink()
+    p = Pipeline(sink)
+    p.snapshot(
+        {**session_snapshot(), "TrackStatus": {"Status": "1", "Message": "AllClear"}}
+    )
+    p.frame(
+        "TrackStatus",
+        {"Status": "4", "Message": "SCDeployed"},
+        "2025-11-09T17:04:58.19Z",
+    )
+    p.frame(
+        "TrackStatus", {"Message": "SCDeployed"}, "2025-11-09T17:05:00Z"
+    )  # no change
+    p.frame("TrackStatus", {"Status": "3"}, "2025-11-09T17:06:00Z")  # unknown: dropped
+    p.frame(
+        "TrackStatus", {"Status": "1", "Message": "AllClear"}, "2025-11-09T17:11:42Z"
+    )
+    assert [(t["status"], t["recorded_at"]) for t in sink.track[1:]] == [
+        ("safety_car", "2025-11-09T17:04:58.190Z"),
+        ("green", "2025-11-09T17:11:42.000Z"),
+    ]
+    assert sink.track[0]["status"] == "green"
+    assert p.stats["shape_errors"] == 1

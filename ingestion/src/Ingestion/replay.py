@@ -45,6 +45,9 @@ ARCHIVE_TOPICS = (
     "LapCount",
     "TimingData",
     "TimingAppData",
+    "TrackStatus",
+    # Not shaped yet; downloaded so captures have it for the dashboard later.
+    "RaceControlMessages",
 )
 HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
 

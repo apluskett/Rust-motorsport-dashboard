@@ -58,7 +58,7 @@ Every message is a JSON object with a `type` discriminator:
 | Field | Type | Notes |
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
-| `type` | string | `session_start`, `timing_update`, or `heartbeat`. |
+| `type` | string | `session_start`, `timing_update`, `track_status`, or `heartbeat`. |
 | `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
@@ -197,6 +197,52 @@ knowledge of our database. It sends the number on the car; the backend
 resolves it against the `drivers` rows it created from
 `session_start`. An unknown `driver_number` is a protocol error, not a
 reason to create a driver row on the fly.
+
+### `track_status`
+
+The whole-track flag state, sent each time it changes. Added after v1
+shipped; as a new `type` it does not bump `v` (see Versioning).
+
+```json
+{
+  "v": 1,
+  "type": "track_status",
+  "seq": 1490,
+  "sent_at": "2025-11-09T17:04:58.214Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:04:58.190Z",
+    "status": "safety_car"
+  }
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `recorded_at` | string | yes | When the status changed (F1's timestamp). |
+| `status` | string | yes | `green`, `yellow`, `safety_car`, `red`, `vsc`, `vsc_ending`. |
+
+`status` comes from F1's `TrackStatus` topic, code by code: 1 `green`,
+2 `yellow`, 4 `safety_car`, 5 `red`, 6 `vsc`, 7 `vsc_ending`. F1 has no
+code 3. A status lasts until the next `track_status`.
+
+`yellow` here is a yellow somewhere on the track (F1's code 2). It does
+not slow the whole field, so the simulator treats it like `green`;
+`safety_car`, `vsc`, `vsc_ending` and `red` mean the field is
+neutralised and lap times are not race pace.
+
+Ingestion sends the session's whole `track_status` history again after
+`session_start` on every new connection. The backend treats a status it
+already has (same `recorded_at` and `status`) as a repeat, not a new
+change. That way a backend restart or a dropped socket never loses a
+safety-car period, and the history arrives in time order.
+
+**[decision] Why `TrackStatus` and not `RaceControlMessages`.** Race
+control carries the same safety-car calls with a lap number attached,
+but it also carries sector yellows, penalties and track limits, as free
+text. `TrackStatus` is one code for the whole track, sent only on a
+change, which is exactly the question the simulator asks: was the field
+racing during this lap? Race control can feed a message ticker on the
+dashboard later without changing this message.
 
 ### `heartbeat`
 

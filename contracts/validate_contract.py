@@ -52,12 +52,16 @@ def main():
     session_start = load("session_start")
     timing_update = load("timing_update")
     heartbeat = load("heartbeat")
+    track_status = load("track_status")
 
     # (description, message, should_be_accepted)
     cases = [
         ("valid session_start", session_start, True),
         ("valid timing_update", timing_update, True),
         ("valid heartbeat", heartbeat, True),
+        ("valid track_status", track_status, True),
+        ("track_status not in the enum", with_payload(track_status, status="sc"), False),
+        ("track_status without recorded_at", without(track_status, "recorded_at"), False),
         (
             "nullable fields explicitly null",
             with_payload(timing_update, lap_time_ms=None, compound=None),
