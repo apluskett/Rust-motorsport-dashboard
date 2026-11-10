@@ -5,7 +5,7 @@ mod db_writer;
 mod race_state;
 mod simulation;
 
-use crate::race_state::state::{RaceMessage, RaceState, SessionStart};
+use crate::race_state::state::{RaceMessage, RaceState, SessionStart, TrackStatus};
 
 use axum::{
     Router,
@@ -357,6 +357,37 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                             new_session_id,
                             start.drivers.len()
                         );
+                    }
+
+                    "track_status" => {
+                        // Flag state belongs to a session, like timing data.
+                        if session_id.is_none() {
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "session_not_started"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        match serde_json::from_value::<TrackStatus>(message.payload) {
+                            Ok(status) => println!(
+                                "Track status: {:?} at {}",
+                                status.status, status.recorded_at
+                            ),
+                            Err(error) => {
+                                eprintln!("Malformed track_status payload for seq {seq}: {error}");
+                                if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
                     }
 
                     "heartbeat" => {}

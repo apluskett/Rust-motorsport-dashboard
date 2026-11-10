@@ -4,9 +4,17 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastf1>=3.9.0, <3.10",
-    "signalrcore>=1.0.2",
+    "signalrcore==1.0.2",  # pinned: signalr_hooks.py uses its internals
     "websockets>=15.0.1",
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.17.1"]
+dev = [
+    "ruff>=0.17.1",
+    "pytest>=8",
+    "jsonschema>=4.26.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src/Ingestion"]
+testpaths = ["ingestion_tests"]

@@ -1,0 +1,118 @@
+"""F1 frames in, contract messages out: the glue between a frame source
+(the live SignalR client, or a replay) and the backend link.
+
+Both sources call the same two methods, so a replay exercises exactly the
+code that runs on a race weekend.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from shaping import (
+    DEFAULT_SOURCE,
+    FeedState,
+    LapEvent,
+    ShapeError,
+    shape_session_start,
+    shape_timing_update,
+    shape_track_status,
+)
+
+logger = logging.getLogger(__name__)
+
+# A change to any of these may change the session_start payload.
+_SESSION_TOPICS = ("SessionInfo", "DriverList", "LapCount")
+
+
+class Sink(Protocol):
+    def set_session(self, payload: dict) -> None: ...
+    def submit_timing(self, payload: dict) -> None: ...
+    def submit_track_status(self, payload: dict) -> None: ...
+
+
+class Pipeline:
+    def __init__(self, sink: Sink, source: str = DEFAULT_SOURCE):
+        self.sink = sink
+        self.source = source
+        self.state = FeedState()
+        self.stats: Counter[str] = Counter()
+        self._session_key: tuple | None = None
+        self._session_error: str | None = None
+        self._track_status: str | None = None
+
+    def snapshot(self, snapshot: dict) -> None:
+        """The Subscribe snapshot: full state for every topic."""
+        changed = self.state.apply_snapshot(snapshot)
+        self._update_session()
+        if "TrackStatus" in snapshot:
+            self._update_track_status(None)
+        self._emit(changed, None)
+
+    def frame(self, topic: str, payload: Any, timestamp: str | None = None) -> None:
+        """One feed frame. timestamp is F1's, if the frame carried one."""
+        changed = self.state.apply(topic, payload)
+        if topic in _SESSION_TOPICS:
+            self._update_session()
+        elif topic == "TrackStatus":
+            self._update_track_status(timestamp)
+        self._emit(changed, timestamp)
+
+    def _update_session(self) -> None:
+        try:
+            payload = shape_session_start(self.state, self.source)
+        except ShapeError as e:
+            if str(e) != self._session_error:  # log each new reason once
+                self._session_error = str(e)
+                logger.info(f"No session_start yet: {e}")
+            return
+        self._session_error = None
+        # DriverList changes every time the running order does (its "Line"
+        # field); only resend when something the backend stores changes.
+        key = (
+            payload["season"],
+            payload["event_name"],
+            payload["session_type"],
+            payload["total_laps"],
+            tuple(sorted(d["driver_number"] for d in payload["drivers"])),
+        )
+        if key != self._session_key:
+            self._session_key = key
+            logger.info(
+                f"Session: {payload['season']} {payload['event_name']} "
+                f"{payload['session_type']}, {len(payload['drivers'])} drivers, "
+                f"total_laps={payload['total_laps']}"
+            )
+            self.sink.set_session(payload)
+
+    def _update_track_status(self, timestamp: str | None) -> None:
+        """Send a track_status when the flag state actually changes."""
+        try:
+            payload = shape_track_status(self.state, timestamp or datetime.now(UTC))
+        except ShapeError as e:
+            self.stats["shape_errors"] += 1
+            logger.warning(f"[DROPPED] track status: {e}")
+            return
+        if payload["status"] == self._track_status:
+            return
+        self._track_status = payload["status"]
+        logger.info(f"Track status: {payload['status']} at {payload['recorded_at']}")
+        self.stats["track_status"] += 1
+        self.sink.submit_track_status(payload)
+
+    def _emit(self, changed: dict[int, LapEvent], timestamp: str | None) -> None:
+        if not changed:
+            return
+        recorded_at: str | datetime = timestamp or datetime.now(UTC)
+        for number, event in changed.items():
+            try:
+                payload = shape_timing_update(self.state, number, event, recorded_at)
+            except ShapeError as e:
+                self.stats["shape_errors"] += 1
+                logger.warning(f"[DROPPED] driver {number}: {e}")
+                continue
+            self.stats["timing_updates"] += 1
+            self.sink.submit_timing(payload)

@@ -28,6 +28,37 @@ pub struct RaceMessage {
     pub payload: serde_json::Value,
 }
 
+/// The whole-track flag state, from a `track_status` message. Lasts until
+/// the next one. See DATA_CONTRACT.md.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackStatus {
+    pub recorded_at: String,
+    pub status: FlagState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagState {
+    Green,
+    /// A yellow somewhere on track; the field is still racing.
+    Yellow,
+    SafetyCar,
+    Red,
+    Vsc,
+    VscEnding,
+}
+
+impl FlagState {
+    /// True when the whole field is slowed, so lap times are not race pace.
+    pub fn neutralised(self) -> bool {
+        matches!(
+            self,
+            Self::SafetyCar | Self::Red | Self::Vsc | Self::VscEnding
+        )
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionStart {
@@ -36,6 +67,9 @@ pub struct SessionStart {
     pub session_type: String,
     pub circuit: Option<String>,
     pub started_at: Option<String>,
+    /// Optional in the contract (added after v1), so absent means unknown.
+    #[serde(default)]
+    pub total_laps: Option<u32>,
     pub source: String,
     pub drivers: Vec<SessionDriver>,
 }
@@ -129,6 +163,24 @@ mod tests {
     }
 
     #[test]
+    fn test_track_status_json() {
+        let status: TrackStatus = serde_json::from_str(
+            r#"{"recorded_at": "2025-11-09T17:04:58.190Z", "status": "safety_car"}"#,
+        )
+        .expect("Failed to parse track_status payload");
+        assert_eq!(status.status, FlagState::SafetyCar);
+        assert!(status.status.neutralised());
+        assert!(!FlagState::Yellow.neutralised());
+        assert!(!FlagState::Green.neutralised());
+    }
+
+    #[test]
+    fn test_track_status_rejects_unknown_status() {
+        let json = r#"{"recorded_at": "2025-11-09T17:04:58.190Z", "status": "sc"}"#;
+        assert!(serde_json::from_str::<TrackStatus>(json).is_err());
+    }
+
+    #[test]
     fn test_session_start_rejects_unknown_fields() {
         let json = r#"{
             "season": 2026,
@@ -142,5 +194,20 @@ mod tests {
         }"#;
 
         assert!(serde_json::from_str::<SessionStart>(json).is_err());
+    }
+
+    #[test]
+    fn test_session_start_total_laps_is_optional() {
+        let base = r#""season": 2025, "event_name": "São Paulo Grand Prix",
+            "session_type": "R", "circuit": null, "started_at": null,
+            "source": "test", "drivers": []"#;
+
+        let without: SessionStart =
+            serde_json::from_str(&format!("{{{base}}}")).expect("total_laps may be absent");
+        assert_eq!(without.total_laps, None);
+
+        let with: SessionStart = serde_json::from_str(&format!("{{{base}, \"total_laps\": 71}}"))
+            .expect("total_laps parses");
+        assert_eq!(with.total_laps, Some(71));
     }
 }

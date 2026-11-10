@@ -1,0 +1,310 @@
+"""Replay F1 frames through the real pipeline into the backend.
+
+Two sources, one replay path:
+
+  # A capture recorded by fastf1_client.py (captures/YYYY-MM-DD.jsonl)
+  python replay.py file captures/2026-11-01.jsonl --speed 10
+
+  # A past session from F1's official archive. Needs your own F1 account:
+  # FastF1 signs in with F1_USERNAME / F1_PASSWORD, or prompts. The download
+  # is saved in capture format, so later replays run offline from the file.
+  python replay.py archive 2025 "São Paulo Grand Prix" Race \\
+      --save captures/2025-sao-paulo-race.jsonl --speed 20
+
+Frames before --from-lap are sent without waiting, so a race replay doesn't
+spend its first hour on the pre-race build-up. --speed 0 sends everything
+as fast as the backend acks it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import requests
+from backend_link import BackendLink
+from pipeline import Pipeline
+from shaping import format_utc, parse_utc
+
+logger = logging.getLogger(__name__)
+
+# F1's own archive only. (Unofficial mirrors of it are not used.)
+ARCHIVE_URL = "https://livetiming.formula1.com/static/"
+# Topics the pipeline uses. Everything else is skipped to keep downloads small.
+ARCHIVE_TOPICS = (
+    "SessionInfo",
+    "DriverList",
+    "LapCount",
+    "TimingData",
+    "TimingAppData",
+    "TrackStatus",
+    # Not shaped yet; downloaded so captures have it for the dashboard later.
+    "RaceControlMessages",
+)
+HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
+
+Frame = tuple[datetime, str, dict]  # (when, "feed" | "snapshot", line)
+
+
+# --- Reading capture files -------------------------------------------------
+
+
+def read_capture(path: str | Path) -> Iterator[dict]:
+    """Lines of a capture file, skipping any that don't parse (e.g. a line cut
+    short by a crash)."""
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                logger.warning(f"{path}:{n}: skipping unreadable line")
+
+
+# --- Downloading from the archive ------------------------------------------
+
+
+def _authed_session() -> requests.Session:
+    from fastf1.internals.f1account import get_token
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    session.headers["Authorization"] = get_token().authorization_header
+    return session
+
+
+def _get(session: requests.Session, path: str) -> str:
+    r = session.get(ARCHIVE_URL + path, timeout=60)
+    if r.status_code == 401:
+        raise SystemExit(
+            "F1 archive refused the token (401). Sign in again or check the account."
+        )
+    r.raise_for_status()
+    return r.content.decode("utf-8-sig")
+
+
+def find_session_path(
+    session: requests.Session, year: int, event: str, name: str
+) -> str:
+    index = json.loads(_get(session, f"{year}/Index.json"))
+    for meeting in index.get("Meetings", []):
+        if meeting.get("Name", "").casefold() != event.casefold():
+            continue
+        for s in meeting.get("Sessions", []):
+            if s.get("Name", "").casefold() == name.casefold() and s.get("Path"):
+                return s["Path"]
+    names = sorted(m.get("Name", "?") for m in index.get("Meetings", []))
+    raise SystemExit(
+        f"No {name!r} session for {event!r} in {year}. Events: {', '.join(names)}"
+    )
+
+
+def parse_stream(text: str) -> Iterator[tuple[timedelta, dict]]:
+    """An archive .jsonStream: one 'HH:MM:SS.mmm{json}' per line."""
+    for line in text.splitlines():
+        if len(line) < 13:
+            continue
+        stamp, body = line[:12], line[12:]
+        try:
+            h, m, s = stamp.split(":")
+            offset = timedelta(hours=int(h), minutes=int(m), seconds=float(s))
+            payload = json.loads(body)
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            yield offset, payload
+
+
+def stream_anchor(heartbeat: str) -> datetime | None:
+    """The real UTC time at offset zero, from the Heartbeat stream.
+
+    Archive offsets count from when the stream opened; each Heartbeat carries
+    the wall-clock "Utc" at its offset, so Utc - offset pins offset zero.
+    """
+    for offset, payload in parse_stream(heartbeat):
+        try:
+            return parse_utc(payload["Utc"]) - offset
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def archive_lines(year: int, streams: dict[str, str]) -> list[dict]:
+    """Archive .jsonStream texts (by topic) as capture lines in time order.
+
+    With a usable Heartbeat stream, recv and the frame timestamp are real UTC,
+    so recorded_at matches the race. Without one, recv falls back to a fixed
+    base (fine for pacing) and the frame carries no timestamp.
+    """
+    anchor = stream_anchor(streams.get("Heartbeat", ""))
+    if anchor is None:
+        logger.warning("No Heartbeat in the archive; timestamps won't be real UTC")
+    frames: list[tuple[timedelta, str, dict]] = []
+    for topic in ARCHIVE_TOPICS:
+        frames.extend(
+            (offset, topic, payload)
+            for offset, payload in parse_stream(streams.get(topic, ""))
+        )
+    frames.sort(key=lambda f: f[0])  # stable: same-time frames keep topic order
+    base = anchor or datetime(year, 1, 1, tzinfo=UTC)
+    lines = []
+    for offset, topic, payload in frames:
+        when = base + offset
+        stamp = format_utc(when) if anchor else None
+        lines.append(
+            {"recv": when.isoformat(), "kind": "feed", "msg": [topic, payload, stamp]}
+        )
+    return lines
+
+
+def download_archive(year: int, event: str, name: str) -> list[dict]:
+    """A session from the archive, as capture-format lines in time order."""
+    session = _authed_session()
+    path = find_session_path(session, year, event, name)
+    logger.info(f"Downloading {path}")
+    streams = {
+        topic: _get(session, f"{path}{topic}.jsonStream") for topic in ARCHIVE_TOPICS
+    }
+    try:  # optional: only used to make timestamps real
+        streams["Heartbeat"] = _get(session, f"{path}Heartbeat.jsonStream")
+    except requests.RequestException as e:
+        logger.warning(f"Heartbeat stream unavailable: {e}")
+    return archive_lines(year, streams)
+
+
+def save_capture(lines: Iterable[dict], path: str | Path) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(
+            json.dumps(line, separators=(",", ":"), default=str) + "\n"
+            for line in lines
+        )
+
+
+# --- Replaying ---------------------------------------------------------------
+
+
+def replay(
+    lines: Iterable[dict],
+    pipeline: Pipeline,
+    speed: float = 1.0,
+    from_lap: int = 0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Feed capture lines into the pipeline, paced by their 'recv' times.
+
+    Returns the number of frames fed. Pacing starts once the lap count reaches
+    from_lap (0 = from the first frame); speed <= 0 never waits.
+    """
+    fed = 0
+    pacing = from_lap <= 0
+    last: datetime | None = None
+    for line in lines:
+        kind, msg = line.get("kind"), line.get("msg")
+        try:
+            when = parse_utc(line["recv"])
+        except (KeyError, TypeError, ValueError):
+            when = None
+
+        if pacing and speed > 0 and when is not None and last is not None:
+            wait = (when - last).total_seconds() / speed
+            if wait > 0:
+                sleep(min(wait, 30.0))  # cap gaps such as red flags
+        if when is not None:
+            last = when
+
+        if kind == "snapshot" and isinstance(msg, dict):
+            pipeline.snapshot(msg)
+        elif kind == "feed" and isinstance(msg, list) and len(msg) >= 2:
+            topic, payload = msg[0], msg[1]
+            timestamp = msg[2] if len(msg) > 2 and isinstance(msg[2], str) else None
+            pipeline.frame(topic, payload, timestamp)
+        else:
+            continue
+        fed += 1
+
+        if not pacing:
+            current = _int(pipeline.state.topic("LapCount").get("CurrentLap"))
+            if current is not None and current >= from_lap:
+                pacing = True
+                logger.info(f"Reached lap {current}; replaying at {speed}x")
+    return fed
+
+
+def _int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = parser.add_subparsers(dest="source", required=True)
+    f = sub.add_parser("file", help="replay a capture file")
+    f.add_argument("path")
+    a = sub.add_parser(
+        "archive", help="download a past session from F1's archive and replay it"
+    )
+    a.add_argument("year", type=int)
+    a.add_argument("event", help='e.g. "São Paulo Grand Prix"')
+    a.add_argument("session", help='e.g. Race, Qualifying, "Practice 1"')
+    a.add_argument("--save", help="also write the download to this capture file")
+    a.add_argument("--download-only", action="store_true")
+    for p in (f, a):
+        p.add_argument(
+            "--speed", type=float, default=10.0, help="1 = real time, 0 = no waiting"
+        )
+        p.add_argument(
+            "--from-lap",
+            type=int,
+            default=1,
+            help="send frames before this lap without waiting",
+        )
+        p.add_argument(
+            "--url",
+            default=os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest"),
+        )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[logging.StreamHandler(sys.stdout)],
+    )
+
+    if args.source == "archive":
+        lines: Iterable[dict] = download_archive(args.year, args.event, args.session)
+        if args.save:
+            save_capture(lines, args.save)
+            logger.info(f"Saved {len(lines)} frames to {args.save}")
+        if args.download_only:
+            return 0
+    else:
+        lines = read_capture(args.path)
+
+    link = BackendLink(args.url)
+    link.start()
+    pipeline = Pipeline(link, source=f"replay:{args.source}")
+    started = time.monotonic()
+    fed = replay(lines, pipeline, speed=args.speed, from_lap=args.from_lap)
+    logger.info(
+        f"Fed {fed} frames in {time.monotonic() - started:.0f}s; waiting for the backend to ack"
+    )
+    drained = link.wait_drained(timeout=60)
+    link.stop()
+    logger.info(f"Done. pipeline={dict(pipeline.stats)} link={dict(link.stats)}")
+    return 0 if drained else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

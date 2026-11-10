@@ -41,3 +41,39 @@ the format and the explanation requirement.
 - **What it's for:** Browser-facing WebSocket endpoint — server sends a
   greeting on connect, then echoes what the client sends
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/16)>
+
+## ingestion/src/Ingestion/shaping.py + ingestion_tests/test_shaping.py
+- **Source:** Claude (Claude Code), with F1 feed field names checked
+  against FastF1's parser (`fastf1/_api.py`)
+- **What it's for:** Merges F1's partial live-timing frames and shapes them
+  into contract `session_start` / `timing_update` / `heartbeat` messages
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## ingestion/src/Ingestion/backend_link.py, pipeline.py, replay.py + ingestion_tests/test_backend_link.py
+- **Source:** Claude (Claude Code). Archive download uses FastF1's F1
+  account sign-in (`fastf1.internals.f1account`) against F1's own archive
+- **What it's for:** Non-blocking sender to the backend's `/ingest` socket
+  (seq, ack/nack, heartbeat, reconnect), the glue from F1 frames to it, and
+  replay of captures or archived sessions through the same path
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## backend/src/simulation/monte_carlo.rs — pace uncertainty
+- **Source:** Claude (Claude Code), at the team's request, after replaying
+  the 2025 São Paulo GP archive showed 100% predictions built on
+  safety-car laps
+- **What it's for:** `DriverState::base_lap_sd_s`: each iteration draws
+  every car's base pace once from Normal(`base_lap_s`, `base_lap_sd_s`), so
+  a pace estimated from one or two laps spreads the outcomes instead of
+  deciding the race. 0 keeps the old behaviour (and seeded results)
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## track_status message: shaping.py, pipeline.py, backend_link.py, replay.py, backend/src/main.rs, backend/src/race_state/state.rs, contracts/
+- **Source:** Claude (Claude Code). F1 TrackStatus codes checked against
+  the 2025 São Paulo race archive (codes 1, 2, 4, 6, 7) and FastF1's track
+  status docs (code 5)
+- **What it's for:** Carries the whole-track flag state (green, yellow,
+  safety car, VSC, red) from F1's TrackStatus feed to the backend as a new
+  contract message, so laps run behind a safety car or VSC can be left out
+  of race pace. The link keeps the session's flag history and resends it on
+  every connection so a reconnect never loses a safety-car period
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

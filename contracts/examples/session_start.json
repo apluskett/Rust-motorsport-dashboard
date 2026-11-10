@@ -9,6 +9,7 @@
     "session_type": "R",
     "circuit": "Bahrain International Circuit",
     "started_at": "2026-10-17T14:00:00.000Z",
+    "total_laps": 57,
     "source": "fastf1",
     "drivers": [
       { "driver_number": 44, "code": "HAM", "full_name": "Lewis Hamilton", "team": "Ferrari" },
