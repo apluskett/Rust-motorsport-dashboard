@@ -1,4 +1,3 @@
-
 use maud::{Markup, PreEscaped};
 
 use crate::templates::{panels, predictions};
@@ -10,11 +9,7 @@ pub fn probability_update(data: &[PlacePrediction]) -> Markup {
     let panel = predictions::place_predictions(data).into_string();
 
     // Tell htmx to replace the current predictions panel
-    let updated_panel = panel.replacen(
-        "<section",
-        "<section hx-swap-oob=\"true\"",
-        1,
-    );
+    let updated_panel = panel.replacen("<section", "<section hx-swap-oob=\"true\"", 1);
 
     PreEscaped(updated_panel)
 }
@@ -25,11 +20,7 @@ pub fn track_map_update(view: &DashboardView) -> Markup {
     let panel = panels::track_map(view).into_string();
 
     // Tell htmx to replace the current track map panel
-    let updated_panel = panel.replacen(
-        "<section",
-        "<section hx-swap-oob=\"true\"",
-        1,
-    );
+    let updated_panel = panel.replacen("<section", "<section hx-swap-oob=\"true\"", 1);
 
     PreEscaped(updated_panel)
 }
@@ -66,13 +57,11 @@ mod tests {
     // Check that new probability values are displayed
     #[test]
     fn probability_update_uses_new_values() {
-        let predictions = vec![
-            PlacePrediction {
-                position: 1,
-                car_number: 27,
-                probability_pct: 72.0,
-            },
-        ];
+        let predictions = vec![PlacePrediction {
+            position: 1,
+            car_number: 27,
+            probability_pct: 72.0,
+        }];
 
         let html = probability_update(&predictions).into_string();
 
