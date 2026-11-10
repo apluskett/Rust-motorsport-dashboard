@@ -47,7 +47,7 @@ the format and the explanation requirement.
   against FastF1's parser (`fastf1/_api.py`)
 - **What it's for:** Merges F1's partial live-timing frames and shapes them
   into contract `session_start` / `timing_update` / `heartbeat` messages
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## ingestion/src/Ingestion/backend_link.py, pipeline.py, replay.py + ingestion_tests/test_backend_link.py
 - **Source:** Claude (Claude Code). Archive download uses FastF1's F1
@@ -55,7 +55,7 @@ the format and the explanation requirement.
 - **What it's for:** Non-blocking sender to the backend's `/ingest` socket
   (seq, ack/nack, heartbeat, reconnect), the glue from F1 frames to it, and
   replay of captures or archived sessions through the same path
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## backend/src/simulation/monte_carlo.rs — pace uncertainty
 - **Source:** Claude (Claude Code), at the team's request, after replaying
@@ -65,7 +65,7 @@ the format and the explanation requirement.
   every car's base pace once from Normal(`base_lap_s`, `base_lap_sd_s`), so
   a pace estimated from one or two laps spreads the outcomes instead of
   deciding the race. 0 keeps the old behaviour (and seeded results)
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## track_status message: shaping.py, pipeline.py, backend_link.py, replay.py, backend/src/main.rs, backend/src/race_state/state.rs, contracts/
 - **Source:** Claude (Claude Code). F1 TrackStatus codes checked against
@@ -76,7 +76,7 @@ the format and the explanation requirement.
   contract message, so laps run behind a safety car or VSC can be left out
   of race pace. The link keeps the session's flag history and resends it on
   every connection so a reconnect never loses a safety-car period
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## Backend live race + simulation runner (Sprint 5)
 - **Files:** `backend/src/race_state/live.rs`, `backend/src/simulation/grid.rs`,
@@ -86,7 +86,7 @@ the format and the explanation requirement.
 - **What it's for:** Live race state from validated timing updates, live state
   turned into the Monte Carlo grid, the loop that runs the engine and
   publishes each prediction to `predictions.jsonl`, `/ws` and Postgres
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
 
 ## Pace estimate and pit counting on real data (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (lap filter, `lap_sample`,
@@ -99,7 +99,7 @@ the format and the explanation requirement.
   car's own; thin evidence pulled toward the field and handed to the engine
   as `base_lap_sd_s`; pre-race pit-lane trips (reconnaissance laps, a
   pit-lane start) no longer counted as stops
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
 
 ## Safety car / VSC laps left out of pace (Sprint 5)
 - **Files:** `backend/src/race_state/live.rs` (flag timeline,
@@ -112,7 +112,7 @@ the format and the explanation requirement.
 - **What it's for:** Keeps `track_status` changes as a timeline and leaves
   any lap that overlaps a safety car, VSC or red flag out of the pace
   estimate, checked by time so a resent or late flag change still applies
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
 
 ## Late pit stops and missing gaps in the grid builder (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (`stop_pays_off`, unknown-gap
@@ -123,7 +123,7 @@ the format and the explanation requirement.
   pit loss before the flag (the engine pitted the leader with one lap to
   go). A missing gap means lapped only when the lap count says so (F1 sends
   an empty gap when the leader pits and loses the lead)
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
 
 ## Pace uncertainty floor (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (`PACE_SD_FLOOR_S`)
@@ -134,4 +134,4 @@ the format and the explanation requirement.
 - **What it's for:** A floor of 0.5 s/lap on each car's pace uncertainty,
   so a few consistent laps can't make the engine certain of a result the
   rest of the race can still change
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
