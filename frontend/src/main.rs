@@ -6,10 +6,12 @@
 
 #![forbid(unsafe_code)]
 
+mod live_updates;
+mod routes;
 mod templates;
 mod track;
 mod view;
-mod routes;
+mod ws_test;
 
 use axum::{Router, routing::get};
 use maud::Markup;

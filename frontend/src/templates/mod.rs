@@ -9,8 +9,8 @@
 
 mod header;
 mod layout;
-mod panels;
-mod predictions;
+pub(crate) mod panels;
+pub(crate) mod predictions;
 mod snapshot;
 
 pub use layout::dashboard_page;
