@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bridge;
 mod live_updates;
 mod routes;
 mod templates;
@@ -36,7 +37,13 @@ async fn main() {
 
     println!("Frontend listening on http://{addr}");
 
-    axum::serve(listener, routes::router())
+    // Predictions from the backend, rendered to HTML for the browsers.
+    let backend_url =
+        std::env::var("BACKEND_WS_URL").unwrap_or_else(|_| "ws://localhost:3369/ws".to_string());
+    let live = bridge::Live::new();
+    bridge::spawn(backend_url, live.clone());
+
+    axum::serve(listener, routes::router(live))
         .await
         .expect("Axum server failed");
 }

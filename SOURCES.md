@@ -135,3 +135,12 @@ the format and the explanation requirement.
   so a few consistent laps can't make the engine certain of a result the
   rest of the race can still change
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+
+## frontend/src/bridge.rs + routes.rs debug mode (Sprint 5)
+- **Source:** Claude (Claude Code), at the team's request, on top of
+  Jose's `live_updates.rs` from #17
+- **What it's for:** Keeps one WebSocket connection to the backend's `/ws`,
+  turns each prediction into a `DashboardView`, renders Jose's out-of-band
+  fragments and pushes them to every browser on the frontend's `/ws`.
+  `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
