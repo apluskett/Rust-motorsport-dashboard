@@ -184,6 +184,7 @@ impl RunInputs {
             .map(|(&n, d)| GridDriver {
                 driver_number: n,
                 position: d.position,
+                lap_number: d.lap_number,
                 gap_to_leader_ms: d.gap_to_leader_ms,
                 compound: d.compound.clone(),
                 tyre_age_laps: d.tyre_age_laps,

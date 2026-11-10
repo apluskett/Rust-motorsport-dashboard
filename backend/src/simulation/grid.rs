@@ -5,7 +5,7 @@
 //! written to `GridPlan::notes`, so a prediction can always say what it
 //! assumed.
 
-use super::monte_carlo::{Compound, DriverState};
+use super::monte_carlo::{Compound, DriverState, SimConfig};
 
 /// Laps slower than this multiple of the field's best recent lap are left
 /// out of the pace estimate (safety car, traffic, a mistake). Measured
@@ -28,6 +28,8 @@ const UNKNOWN_GAP_FILL_S: f64 = 1.0;
 pub struct GridDriver {
     pub driver_number: u32,
     pub position: Option<u32>,
+    /// Laps completed; tells a lapped car from one whose gap is missing.
+    pub lap_number: Option<u32>,
     pub gap_to_leader_ms: Option<i64>,
     pub compound: Option<String>,
     pub tyre_age_laps: Option<u32>,
@@ -110,7 +112,10 @@ pub fn lap_sample(laps_ms: &[i64], field_best_ms: i64) -> Option<LapSample> {
 fn shrink(own: f64, se: f64, prior: f64) -> (f64, f64) {
     let (tau2, se2) = (PACE_PRIOR_SD_S.powi(2), se.powi(2));
     let weight = tau2 / (tau2 + se2);
-    (prior + weight * (own - prior), (tau2 * se2 / (tau2 + se2)).sqrt())
+    (
+        prior + weight * (own - prior),
+        (tau2 * se2 / (tau2 + se2)).sqrt(),
+    )
 }
 
 fn median(values: &mut [f64]) -> Option<f64> {
@@ -126,6 +131,31 @@ fn median(values: &mut [f64]) -> Option<f64> {
     })
 }
 
+/// Whether one more stop wins back the time it costs before the flag.
+///
+/// The engine pits a car with a stop left as soon as its tyres reach
+/// `life_laps`. So the stop would come `life - age` laps from now (or at
+/// once), and the question is whether the laps after it, on fresh tyres of
+/// the next compound, are quicker than staying out by more than the pit
+/// loss. Same lap model as the engine: compound offset + linear wear.
+fn stop_pays_off(compound: Compound, age: u32, laps_remaining: u32, pit_loss_s: f64) -> bool {
+    let wait = compound.life_laps().saturating_sub(age);
+    let Some(after) = laps_remaining.checked_sub(wait).filter(|&n| n > 0) else {
+        return false; // the tyres last to the flag
+    };
+    let worn_from = age.max(compound.life_laps());
+    let next = compound.next_stint();
+    let gain: f64 = (0..after)
+        .map(|k| {
+            let stay = compound.pace_offset_s()
+                + compound.degradation_s_per_lap() * f64::from(worn_from + k);
+            let fresh = next.pace_offset_s() + next.degradation_s_per_lap() * f64::from(k);
+            stay - fresh
+        })
+        .sum();
+    gain > pit_loss_s
+}
+
 pub fn build_grid(
     drivers: &[GridDriver],
     total_laps: Option<u32>,
@@ -133,6 +163,7 @@ pub fn build_grid(
 ) -> Result<GridPlan, GridError> {
     let total_laps = total_laps.ok_or(GridError::TotalLapsUnknown)?;
     let laps_remaining = total_laps.saturating_sub(leader_laps);
+    let pit_loss_s = SimConfig::default().pit_loss_s;
     let mut notes = Vec::new();
 
     let mut running: Vec<&GridDriver> = drivers.iter().filter(|d| d.position.is_some()).collect();
@@ -207,14 +238,27 @@ pub fn build_grid(
             }
         };
 
+        // F1 sends "1L" for a lapped car, and an empty gap for a moment
+        // when the leader pits and loses the lead; both arrive as null. A
+        // car a full lap behind the leader's count is lapped; otherwise it
+        // is on the lead lap and goes just behind the car ahead. (A car one
+        // lap short may only not have crossed the line yet.)
+        let lapped = d.lap_number.is_some_and(|l| l + 1 < leader_laps);
         let gap_s = match d.gap_to_leader_ms {
             Some(ms) if ms >= 0 => ms as f64 / 1000.0,
             _ if i == 0 => 0.0,
-            _ => {
-                // Usually a lapped car ("1L"): put it a lap down.
+            _ if lapped => {
                 let gap = (prev_gap_s + UNKNOWN_GAP_FILL_S).max(field_lap_s);
                 notes.push(format!(
-                    "#{}: gap unknown (lapped?), placed {gap:.1}s back",
+                    "#{}: lapped, placed {gap:.1}s back",
+                    d.driver_number
+                ));
+                gap
+            }
+            _ => {
+                let gap = prev_gap_s + UNKNOWN_GAP_FILL_S;
+                notes.push(format!(
+                    "#{}: gap unknown, placed {gap:.1}s back, behind the car ahead",
                     d.driver_number
                 ));
                 gap
@@ -225,13 +269,15 @@ pub fn build_grid(
         let gap_s = gap_s.max(prev_gap_s);
         prev_gap_s = gap_s;
 
-        // A car may stop once more if its tyres won't reach the flag, and
-        // must if it hasn't stopped yet in a dry race (two-compound rule).
-        // The engine only pits a car once its tyres are worn out, so this
-        // is permission to stop, not a forced stop.
-        let wears_out = tyre_age_laps + laps_remaining > compound.life_laps();
+        // A car may stop once more if fresh tyres would win back the pit
+        // loss before the flag, and must if it hasn't stopped yet in a dry
+        // race (two-compound rule). The engine only pits a car once its
+        // tyres are worn out, so this is permission to stop, not a forced
+        // stop. Tyres merely past their life with a few laps left are not a
+        // reason to pit: nobody stops on the last lap for fresh tyres.
+        let worth_it = stop_pays_off(compound, tyre_age_laps, laps_remaining, pit_loss_s);
         let dry = matches!(compound, Compound::Soft | Compound::Medium | Compound::Hard);
-        let pit_stops_remaining = u32::from(wears_out || (d.pit_stops == 0 && dry));
+        let pit_stops_remaining = u32::from(worth_it || (d.pit_stops == 0 && dry));
 
         grid.push(DriverState {
             driver_number: d.driver_number,
@@ -260,6 +306,7 @@ mod tests {
         GridDriver {
             driver_number: number,
             position: Some(position),
+            lap_number: Some(10),
             gap_to_leader_ms: Some(gap_ms),
             compound: Some("MEDIUM".into()),
             tyre_age_laps: Some(10),
@@ -304,7 +351,10 @@ mod tests {
         let own = 71.0 - 0.4 - 0.05 * 10.0;
         let prior = own + 1.0;
         assert!(one.base_lap_s > own && one.base_lap_s < prior);
-        assert!(five.base_lap_s < one.base_lap_s, "more laps, closer to own pace");
+        assert!(
+            five.base_lap_s < one.base_lap_s,
+            "more laps, closer to own pace"
+        );
         assert!(five.base_lap_sd_s < one.base_lap_sd_s);
         assert!(one.base_lap_sd_s < PACE_PRIOR_SD_S);
     }
@@ -386,6 +436,43 @@ mod tests {
         assert_eq!(plan.grid[0].pit_stops_remaining, 0);
         // Hasn't stopped yet: still owes one.
         assert_eq!(plan.grid[1].pit_stops_remaining, 1);
+    }
+
+    #[test]
+    fn worn_tyres_near_the_flag_are_not_a_reason_to_stop() {
+        // São Paulo lap 70: leader on mediums one lap past their life, one
+        // lap to go, already stopped twice.
+        let mut leader = car(4, 1, 0, &[73_500]);
+        leader.tyre_age_laps = Some(29);
+        leader.pit_stops = 2;
+        let plan = build_grid(&[leader.clone()], Some(71), 70).unwrap();
+        assert_eq!(plan.grid[0].pit_stops_remaining, 0);
+
+        // Same tyres with 40 laps to go: a stop pays for itself.
+        let plan = build_grid(&[leader], Some(71), 31).unwrap();
+        assert_eq!(plan.grid[0].pit_stops_remaining, 1);
+    }
+
+    #[test]
+    fn stop_pays_off_only_with_enough_laps_after_it() {
+        let loss = SimConfig::default().pit_loss_s;
+        assert!(!stop_pays_off(Compound::Medium, 29, 1, loss));
+        assert!(!stop_pays_off(Compound::Medium, 5, 20, loss)); // lasts to the flag
+        assert!(stop_pays_off(Compound::Soft, 10, 50, loss));
+    }
+
+    #[test]
+    fn a_missing_gap_is_lapped_only_when_the_lap_count_says_so() {
+        let leader = car(1, 1, 0, &[73_500]);
+        // Just lost the lead in the pits: F1 sent an empty gap.
+        let mut pitted = car(4, 2, 0, &[73_600]);
+        pitted.gap_to_leader_ms = None;
+        let mut lapped = car(43, 3, 0, &[75_000]);
+        lapped.gap_to_leader_ms = None;
+        lapped.lap_number = Some(8);
+        let plan = build_grid(&[leader, pitted, lapped], Some(71), 10).unwrap();
+        assert_eq!(plan.grid[1].gap_to_leader_s, UNKNOWN_GAP_FILL_S);
+        assert!(plan.grid[2].gap_to_leader_s > 70.0);
     }
 
     #[test]

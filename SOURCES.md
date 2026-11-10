@@ -113,3 +113,14 @@ the format and the explanation requirement.
   any lap that overlaps a safety car, VSC or red flag out of the pace
   estimate, checked by time so a resent or late flag change still applies
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## Late pit stops and missing gaps in the grid builder (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (`stop_pays_off`, unknown-gap
+  handling), `backend/src/simulation/runner.rs` (lap count to the grid)
+- **Source:** Claude (Claude Code), at the team's request, after scoring
+  full replays of the 2025 São Paulo GP against the real result
+- **What it's for:** A car may stop again only if fresh tyres win back the
+  pit loss before the flag (the engine pitted the leader with one lap to
+  go). A missing gap means lapped only when the lap count says so (F1 sends
+  an empty gap when the leader pits and loses the lead)
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
