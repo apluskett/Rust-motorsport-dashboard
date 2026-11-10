@@ -41,3 +41,11 @@ the format and the explanation requirement.
 - **What it's for:** Browser-facing WebSocket endpoint — server sends a
   greeting on connect, then echoes what the client sends
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/16)>
+## frontend/src/bridge.rs + routes.rs debug mode (Sprint 5)
+- **Source:** Claude (Claude Code), at the team's request, on top of
+  Jose's `live_updates.rs` from #17
+- **What it's for:** Keeps one WebSocket connection to the backend's `/ws`,
+  turns each prediction into a `DashboardView`, renders Jose's out-of-band
+  fragments and pushes them to every browser on the frontend's `/ws`.
+  `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
