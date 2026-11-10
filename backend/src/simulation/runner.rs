@@ -25,6 +25,7 @@ use super::grid::{GridDriver, build_grid};
 use super::monte_carlo::{DriverOutcome, SimConfig, SimResult, simulate};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
+use crate::race_state::state::FlagState;
 
 const MODEL_VERSION: &str = "tyre-model-v1";
 
@@ -114,6 +115,9 @@ pub struct PredictionRecord {
     /// Laps the leader has completed.
     pub lap: u32,
     pub total_laps: Option<u32>,
+    /// Whole-track flag state when the run started. Under a safety car the
+    /// engine still simulates racing laps; pace comes from green laps only.
+    pub track_status: FlagState,
     pub laps_remaining: u32,
     pub iterations: u32,
     pub model_version: &'static str,
@@ -138,6 +142,7 @@ pub struct RunInputs {
     pub session_type: Option<String>,
     pub total_laps: Option<u32>,
     pub leader_laps: u32,
+    pub track_status: FlagState,
     pub drivers: Vec<GridDriver>,
     pub board: Vec<BoardRow>,
 }
@@ -195,6 +200,7 @@ impl RunInputs {
             session_type: meta.map(|m| m.session_type.clone()),
             total_laps: meta.and_then(|m| m.total_laps),
             leader_laps: live.leader_laps(),
+            track_status: live.flag(),
             drivers,
             board,
         }
@@ -261,6 +267,7 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
         session_type: inputs.session_type,
         lap: inputs.leader_laps,
         total_laps: inputs.total_laps,
+        track_status: inputs.track_status,
         laps_remaining: plan.laps_remaining,
         iterations: result.iterations,
         model_version: MODEL_VERSION,

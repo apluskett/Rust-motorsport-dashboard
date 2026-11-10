@@ -10,10 +10,18 @@
 //!   value, so each update overwrites them, `None` included.
 //! - **events** (a completed sector or lap): only set on the update where it
 //!   happened, so `None` means "nothing happened", not "unknown".
+//!
+//! `track_status` messages are kept as a timeline of flag changes. A lap run
+//! even partly behind a safety car, VSC or red flag is not race pace, so it
+//! is left out of the pace estimate. That check is by time, not by arrival
+//! order: ingestion resends the whole flag history on every reconnect, and
+//! a flag change can arrive just after a lap that it covered.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::state::{RaceState, SessionStart};
+use chrono::DateTime;
+
+use super::state::{FlagState, RaceState, SessionStart, TrackStatus};
 
 /// Clean laps kept per driver for estimating pace.
 const RECENT_LAPS: usize = 5;
@@ -46,8 +54,11 @@ pub struct DriverLive {
     pub last_sector: Option<u32>,
     pub last_sector_time_ms: Option<i64>,
     pub last_lap_time_ms: Option<i64>,
-    /// Recent laps with no pit entry or exit in them, oldest first.
+    /// Recent laps with no pit entry or exit in them, and not run under a
+    /// safety car, VSC or red flag, oldest first.
     pub recent_laps_ms: VecDeque<i64>,
+    /// Laps left out of pace because the field was neutralised.
+    pub neutralised_laps: u32,
     /// Times this car entered the pit lane this session.
     pub pit_stops: u32,
     pub recorded_at: String,
@@ -59,6 +70,15 @@ pub struct DriverLive {
 pub enum LiveError {
     /// The driver is not in this session's roster.
     UnknownDriver(u32),
+    /// A `recorded_at` that isn't an RFC 3339 timestamp.
+    BadTimestamp(String),
+}
+
+/// Milliseconds since the Unix epoch, from an RFC 3339 timestamp.
+fn epoch_ms(timestamp: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|t| t.timestamp_millis())
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +93,9 @@ pub struct LiveRace {
     /// Some car has a completed-lap count: the race is under way. F1 sends
     /// no lap count before the leader first crosses the line.
     pub race_started: bool,
+    /// Flag changes this session as (epoch ms, state), in time order. Each
+    /// state lasts until the next change; before the first, green.
+    pub flags: Vec<(i64, FlagState)>,
 }
 
 impl LiveRace {
@@ -85,6 +108,7 @@ impl LiveRace {
         if self.session_id != Some(session_id) {
             self.drivers.clear();
             self.race_started = false;
+            self.flags.clear();
         }
         self.session_id = Some(session_id);
         self.session = Some(SessionMeta {
@@ -110,11 +134,47 @@ impl LiveRace {
         self.version += 1;
     }
 
+    /// Record a flag change. A change already recorded (ingestion resends
+    /// the history on every reconnect) is a no-op.
+    pub fn apply_track_status(&mut self, status: &TrackStatus) -> Result<(), LiveError> {
+        let at = epoch_ms(&status.recorded_at)
+            .ok_or_else(|| LiveError::BadTimestamp(status.recorded_at.clone()))?;
+        let change = (at, status.status);
+        if self.flags.contains(&change) {
+            return Ok(());
+        }
+        // After every change at the same instant, so arrival order breaks ties.
+        let index = self.flags.partition_point(|&(t, _)| t <= at);
+        self.flags.insert(index, change);
+        self.version += 1;
+        Ok(())
+    }
+
+    /// The flag state now: the latest change, or green before any.
+    pub fn flag(&self) -> FlagState {
+        self.flags.last().map_or(FlagState::Green, |&(_, f)| f)
+    }
+
+    /// Whether the field was neutralised at any moment in [start, end].
+    fn neutralised_between(&self, start: i64, end: i64) -> bool {
+        self.flags.iter().enumerate().any(|(i, &(from, flag))| {
+            let until = self.flags.get(i + 1).map_or(i64::MAX, |&(t, _)| t);
+            flag.neutralised() && from <= end && until > start
+        })
+    }
+
     /// Merge one validated timing update.
     pub fn apply_timing(&mut self, update: &RaceState) -> Result<(), LiveError> {
         if !self.roster.contains_key(&update.driver_number) {
             return Err(LiveError::UnknownDriver(update.driver_number));
         }
+        // A completed lap spans [recorded_at - lap time, recorded_at]. With
+        // no readable timestamp the lap is kept; grid.rs's slow-lap filter
+        // is still there behind this.
+        let lap_neutralised = update.lap_time_ms.is_some_and(|lap_ms| {
+            epoch_ms(&update.recorded_at)
+                .is_some_and(|end| self.neutralised_between(end - lap_ms, end))
+        });
         if update.lap_number.is_some() {
             self.race_started = true;
         }
@@ -148,7 +208,9 @@ impl LiveRace {
             car.last_lap_time_ms = Some(lap_ms);
             // In- and out-laps are tens of seconds slow; they would wreck
             // the pace estimate.
-            if !car.lap_touched_pit {
+            if lap_neutralised {
+                car.neutralised_laps += 1;
+            } else if !car.lap_touched_pit {
                 if car.recent_laps_ms.len() == RECENT_LAPS {
                     car.recent_laps_ms.pop_front();
                 }
@@ -367,6 +429,115 @@ mod tests {
         })
         .unwrap();
         assert_eq!(race.leader_laps(), 12);
+    }
+
+    fn flag(at: &str, status: FlagState) -> TrackStatus {
+        TrackStatus {
+            recorded_at: at.into(),
+            status,
+        }
+    }
+
+    /// A lap by car 4 completed at `end` ("17:MM:SS") taking `secs`.
+    fn lap_at(end: &str, secs: i64) -> RaceState {
+        RaceState {
+            recorded_at: format!("2025-11-09T17:{end}.000Z"),
+            lap_time_ms: Some(secs * 1000),
+            ..update(4)
+        }
+    }
+
+    /// The 2025 São Paulo GP's safety car: out 17:05:00, green 17:11:45.
+    fn sao_paulo_sc(race: &mut LiveRace) {
+        race.apply_track_status(&flag("2025-11-09T17:05:00.372Z", FlagState::SafetyCar))
+            .unwrap();
+        race.apply_track_status(&flag("2025-11-09T17:11:45.060Z", FlagState::Green))
+            .unwrap();
+    }
+
+    #[test]
+    fn laps_under_the_safety_car_are_left_out_of_pace() {
+        let mut race = race();
+        sao_paulo_sc(&mut race);
+        for l in [
+            lap_at("04:10", 72),  // green, before the SC
+            lap_at("05:30", 75),  // SC came out during this lap
+            lap_at("07:20", 110), // whole lap behind the SC
+            lap_at("12:30", 85),  // started behind the SC, restart
+            lap_at("13:42", 72),  // green again
+        ] {
+            race.apply_timing(&l).unwrap();
+        }
+        let car = &race.drivers[&4];
+        assert_eq!(Vec::from(car.recent_laps_ms.clone()), vec![72_000, 72_000]);
+        assert_eq!(car.neutralised_laps, 3);
+        assert_eq!(car.last_lap_time_ms, Some(72_000));
+    }
+
+    #[test]
+    fn yellow_flags_do_not_neutralise_laps() {
+        let mut race = race();
+        race.apply_track_status(&flag("2025-11-09T17:04:18.385Z", FlagState::Yellow))
+            .unwrap();
+        race.apply_timing(&lap_at("05:00", 73)).unwrap();
+        assert_eq!(race.drivers[&4].recent_laps_ms.len(), 1);
+    }
+
+    #[test]
+    fn vsc_ending_still_counts_as_neutralised() {
+        let mut race = race();
+        race.apply_track_status(&flag("2025-11-09T17:13:34.187Z", FlagState::Vsc))
+            .unwrap();
+        race.apply_track_status(&flag("2025-11-09T17:16:29.004Z", FlagState::VscEnding))
+            .unwrap();
+        race.apply_track_status(&flag("2025-11-09T17:16:41.289Z", FlagState::Green))
+            .unwrap();
+        race.apply_timing(&lap_at("17:30", 80)).unwrap(); // 17:16:10 to 17:17:30
+        race.apply_timing(&lap_at("18:45", 72)).unwrap(); // all green
+        assert_eq!(
+            Vec::from(race.drivers[&4].recent_laps_ms.clone()),
+            vec![72_000]
+        );
+    }
+
+    #[test]
+    fn resent_history_is_not_duplicated_and_order_does_not_matter() {
+        let mut first = race();
+        sao_paulo_sc(&mut first);
+        let v = first.version;
+        sao_paulo_sc(&mut first); // reconnect resends the history
+        assert_eq!(first.flags.len(), 2);
+        assert_eq!(first.version, v);
+
+        // Arriving out of order still builds the same timeline.
+        let mut late = race();
+        late.apply_track_status(&flag("2025-11-09T17:11:45.060Z", FlagState::Green))
+            .unwrap();
+        late.apply_track_status(&flag("2025-11-09T17:05:00.372Z", FlagState::SafetyCar))
+            .unwrap();
+        assert_eq!(late.flags, first.flags);
+        assert_eq!(late.flag(), FlagState::Green);
+    }
+
+    #[test]
+    fn a_bad_track_status_timestamp_is_rejected() {
+        let mut race = race();
+        assert_eq!(
+            race.apply_track_status(&flag("yesterday", FlagState::SafetyCar)),
+            Err(LiveError::BadTimestamp("yesterday".into()))
+        );
+        assert!(race.flags.is_empty());
+    }
+
+    #[test]
+    fn a_new_session_forgets_the_old_flags() {
+        let mut race = race();
+        sao_paulo_sc(&mut race);
+        race.apply_session(1, &start(Some(71)));
+        assert_eq!(race.flags.len(), 2);
+        race.apply_session(2, &start(Some(71)));
+        assert!(race.flags.is_empty());
+        assert_eq!(race.flag(), FlagState::Green);
     }
 
     #[test]

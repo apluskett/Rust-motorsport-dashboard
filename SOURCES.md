@@ -100,3 +100,16 @@ the format and the explanation requirement.
   as `base_lap_sd_s`; pre-race pit-lane trips (reconnaissance laps, a
   pit-lane start) no longer counted as stops
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## Safety car / VSC laps left out of pace (Sprint 5)
+- **Files:** `backend/src/race_state/live.rs` (flag timeline,
+  `apply_track_status`, neutralised-lap check), `backend/src/main.rs`
+  (`track_status` wiring), `backend/src/simulation/runner.rs`
+  (`track_status` in each prediction)
+- **Source:** Claude (Claude Code), at the team's request, after the 2025
+  São Paulo GP replay showed safety-car laps read as race pace. Timestamps
+  parsed with the `chrono` crate
+- **What it's for:** Keeps `track_status` changes as a timeline and leaves
+  any lap that overlaps a safety car, VSC or red flag out of the pace
+  estimate, checked by time so a resent or late flag change still applies
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

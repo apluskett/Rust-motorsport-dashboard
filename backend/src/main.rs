@@ -406,11 +406,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             continue;
                         }
 
-                        match serde_json::from_value::<TrackStatus>(message.payload) {
-                            Ok(status) => println!(
-                                "Track status: {:?} at {}",
-                                status.status, status.recorded_at
-                            ),
+                        let status = match serde_json::from_value::<TrackStatus>(message.payload) {
+                            Ok(status) => status,
                             Err(error) => {
                                 eprintln!("Malformed track_status payload for seq {seq}: {error}");
                                 if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
@@ -420,7 +417,32 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                                 }
                                 continue;
                             }
+                        };
+
+                        let applied = {
+                            let mut live = state.live.write().await;
+                            let result = live.apply_track_status(&status);
+                            if result.is_ok() {
+                                state.sim_trigger.send_replace(live.version);
+                            }
+                            result
+                        };
+                        if let Err(error) = applied {
+                            eprintln!("Track status rejected for seq {seq}: {error:?}");
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "failed_validation"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
                         }
+                        println!(
+                            "Track status: {:?} at {}",
+                            status.status, status.recorded_at
+                        );
                     }
 
                     "heartbeat" => {}
