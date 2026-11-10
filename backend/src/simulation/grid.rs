@@ -15,6 +15,15 @@ const SLOW_LAP_FACTOR: f64 = 1.07;
 /// How far apart cars' race pace typically is (one SD, seconds/lap). The
 /// prior that thin evidence is pulled toward the field median with.
 const PACE_PRIOR_SD_S: f64 = 0.8;
+/// Least uncertainty in a car's pace for the rest of the race (one SD,
+/// seconds/lap), however many clean laps it has. Recent laps don't show
+/// what fuel burn, tyre management, traffic and strategy do to pace over
+/// the stints ahead, and the tyre-wear correction is itself approximate.
+/// Without it a few consistent laps decided races outright (97-100% win
+/// calls on cars that didn't win). Tuned by scoring full replays against
+/// the real results: 0.5 had the best position log loss averaged over the
+/// 2025 São Paulo and Mexico City GPs (0.35-0.5 were all close).
+const PACE_SD_FLOOR_S: f64 = 0.5;
 /// Lap-to-lap spread assumed for a car with a single clean lap.
 const SINGLE_LAP_SD_S: f64 = 1.0;
 /// Least lap-to-lap spread believed, so a few near-identical laps can't
@@ -237,6 +246,7 @@ pub fn build_grid(
                 (field_base, PACE_PRIOR_SD_S)
             }
         };
+        let base_lap_sd_s = base_lap_sd_s.max(PACE_SD_FLOOR_S);
 
         // F1 sends "1L" for a lapped car, and an empty gap for a moment
         // when the leader pits and loses the lead; both arrive as null. A
@@ -436,6 +446,18 @@ mod tests {
         assert_eq!(plan.grid[0].pit_stops_remaining, 0);
         // Hasn't stopped yet: still owes one.
         assert_eq!(plan.grid[1].pit_stops_remaining, 1);
+    }
+
+    #[test]
+    fn plenty_of_laps_never_make_pace_certain() {
+        let steady = [72_000, 72_010, 71_990, 72_000, 72_005];
+        let plan = build_grid(
+            &[car(4, 1, 0, &steady), car(44, 2, 1_000, &steady)],
+            Some(71),
+            10,
+        )
+        .unwrap();
+        assert!(plan.grid.iter().all(|d| d.base_lap_sd_s >= PACE_SD_FLOOR_S));
     }
 
     #[test]

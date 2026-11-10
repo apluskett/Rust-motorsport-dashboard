@@ -124,3 +124,14 @@ the format and the explanation requirement.
   go). A missing gap means lapped only when the lap count says so (F1 sends
   an empty gap when the leader pits and loses the lead)
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## Pace uncertainty floor (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (`PACE_SD_FLOOR_S`)
+- **Source:** Claude (Claude Code), at the team's request. Value chosen by
+  replaying the 2025 São Paulo and Mexico City GPs through the backend and
+  scoring every prediction against the real result with position log loss
+  (a standard proper scoring rule for probability forecasts)
+- **What it's for:** A floor of 0.5 s/lap on each car's pace uncertainty,
+  so a few consistent laps can't make the engine certain of a result the
+  rest of the race can still change
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
