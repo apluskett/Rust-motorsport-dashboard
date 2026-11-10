@@ -48,4 +48,4 @@ the format and the explanation requirement.
   turns each prediction into a `DashboardView`, renders Jose's out-of-band
   fragments and pushes them to every browser on the frontend's `/ws`.
   `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/20)>
