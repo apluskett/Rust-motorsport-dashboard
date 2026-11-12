@@ -1,6 +1,6 @@
 use maud::{Markup, PreEscaped};
 
-use crate::templates::{panels, predictions};
+use crate::templates::{header, panels, predictions};
 use crate::view::{DashboardView, PlacePrediction};
 
 // Generate updated HTML for the probability table
@@ -25,16 +25,43 @@ pub fn track_map_update(view: &DashboardView) -> Markup {
     PreEscaped(updated_panel)
 }
 
-// Combine both updated panels into one WebSocket HTML message
+// Mark a rendered panel for htmx to swap in by its id, whatever its tag
+fn out_of_band(panel: Markup) -> String {
+    let html = panel.into_string();
+    // The first space or '>' ends the tag name: "<div class=..." -> "<div"
+    match html.find([' ', '>']) {
+        Some(end) => format!("{} hx-swap-oob=\"true\"{}", &html[..end], &html[end..]),
+        None => html,
+    }
+}
+
+// Generate updated HTML for the header stats and the gaps panel
+pub fn race_info_update(view: &DashboardView) -> Markup {
+    PreEscaped(
+        [
+            header::lap(view),
+            header::tyres(view),
+            header::session(view),
+            panels::gaps(view),
+        ]
+        .into_iter()
+        .map(out_of_band)
+        .collect(),
+    )
+}
+
+// Combine every live panel into one WebSocket HTML message
 pub fn dashboard_update(view: &DashboardView) -> Markup {
     let predictions = probability_update(&view.predictions);
     let track_map = track_map_update(view);
+    let race_info = race_info_update(view);
 
-    // Send both panels together so htmx can update them
+    // Send all panels together so htmx updates them at once
     PreEscaped(format!(
-        "{}{}",
+        "{}{}{}",
         predictions.into_string(),
-        track_map.into_string()
+        track_map.into_string(),
+        race_info.into_string()
     ))
 }
 
@@ -102,15 +129,37 @@ mod tests {
         assert!(updated.contains("hx-swap-oob=\"true\""));
     }
 
-    // Check that one message contains both panels
+    // Check that one message contains every live panel
     #[test]
-    fn dashboard_update_contains_both_panels() {
+    fn dashboard_update_contains_every_live_panel() {
         let view = DashboardView::sample();
 
         let html = dashboard_update(&view).into_string();
 
-        assert!(html.contains("id=\"predictions\""));
-        assert!(html.contains("id=\"track-map\""));
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 2);
+        for id in [
+            "predictions",
+            "track-map",
+            "lap",
+            "tyre-deg",
+            "session",
+            "gaps",
+        ] {
+            assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
+        }
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+    }
+
+    // Check the header stats carry the new lap, not the page-load one
+    #[test]
+    fn race_info_update_uses_new_values() {
+        let mut view = DashboardView::sample();
+        view.lap = 13;
+        view.total_laps = 71;
+
+        let html = race_info_update(&view).into_string();
+
+        assert!(html.contains("13 / 71"));
+        assert!(html.contains("<div hx-swap-oob=\"true\" class=\"stat-value\" id=\"lap\""));
+        assert!(html.contains("<aside hx-swap-oob=\"true\""));
     }
 }

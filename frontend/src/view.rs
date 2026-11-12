@@ -12,8 +12,9 @@ pub struct DashboardView {
     pub team_name: String,
     pub lap: u32,
     pub total_laps: u32,
-    /// Front-left tyre degradation, 0–100.
-    pub tyre_deg_pct: u8,
+    /// Our car's tyres, e.g. "MEDIUM · 12 laps · 1 stop". `None` shows a
+    /// dash. (Timing data has compound and age, not a wear percentage.)
+    pub tyres: Option<String>,
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
@@ -60,8 +61,19 @@ pub enum CarRole {
 
 pub struct Recommendation {
     pub text: String,
-    /// Model confidence, 0–100.
-    pub confidence_pct: u8,
+    /// Model confidence, 0–100. `None` shows a dash.
+    pub confidence_pct: Option<u8>,
+}
+
+impl Recommendation {
+    /// Shown until the strategy recommendations are wired in, so the panel
+    /// never shows a made-up call as if it were live.
+    pub fn pending() -> Self {
+        Self {
+            text: "Strategy recommendations are not live yet.".into(),
+            confidence_pct: None,
+        }
+    }
 }
 
 /// Probability that our car finishes in a given position.
@@ -79,7 +91,7 @@ impl DashboardView {
             team_name: "Cadillac F1".into(),
             lap: 34,
             total_laps: 58,
-            tyre_deg_pct: 62,
+            tyres: Some("SOFT · 14 laps · 1 stop".into()),
             session: "Race".into(),
             gap_ahead: Some(Gap {
                 position: 4,
@@ -136,13 +148,13 @@ impl DashboardView {
                 text: "Undercut window open — car ahead (P4) pace dropping 0.3s/lap. \
                        Pit within 2 laps for high overtake probability."
                     .into(),
-                confidence_pct: 78,
+                confidence_pct: Some(78),
             },
             defensive: Recommendation {
                 text: "P6 within undercut range in 3 laps. Extend stint by 1–2 laps to cover, \
                        tyre deg permitting."
                     .into(),
-                confidence_pct: 64,
+                confidence_pct: Some(64),
             },
             predictions: vec![
                 PlacePrediction {
