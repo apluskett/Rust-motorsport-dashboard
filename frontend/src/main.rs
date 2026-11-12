@@ -12,6 +12,7 @@ mod templates;
 mod track;
 mod view;
 mod ws_test;
+mod replay;
 
 use axum::{Router, routing::get};
 use maud::Markup;
