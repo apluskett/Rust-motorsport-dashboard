@@ -86,7 +86,7 @@ the format and the explanation requirement.
 - **What it's for:** Live race state from validated timing updates, live state
   turned into the Monte Carlo grid, the loop that runs the engine and
   publishes each prediction to `predictions.jsonl`, `/ws` and Postgres
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
 
 ## Pace estimate and pit counting on real data (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (lap filter, `lap_sample`,
@@ -99,7 +99,7 @@ the format and the explanation requirement.
   car's own; thin evidence pulled toward the field and handed to the engine
   as `base_lap_sd_s`; pre-race pit-lane trips (reconnaissance laps, a
   pit-lane start) no longer counted as stops
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
 
 ## Safety car / VSC laps left out of pace (Sprint 5)
 - **Files:** `backend/src/race_state/live.rs` (flag timeline,
@@ -112,7 +112,7 @@ the format and the explanation requirement.
 - **What it's for:** Keeps `track_status` changes as a timeline and leaves
   any lap that overlaps a safety car, VSC or red flag out of the pace
   estimate, checked by time so a resent or late flag change still applies
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
 
 ## Late pit stops and missing gaps in the grid builder (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (`stop_pays_off`, unknown-gap
@@ -123,7 +123,7 @@ the format and the explanation requirement.
   pit loss before the flag (the engine pitted the leader with one lap to
   go). A missing gap means lapped only when the lap count says so (F1 sends
   an empty gap when the leader pits and loses the lead)
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
 
 ## Pace uncertainty floor (Sprint 5)
 - **Files:** `backend/src/simulation/grid.rs` (`PACE_SD_FLOOR_S`)
@@ -134,7 +134,7 @@ the format and the explanation requirement.
 - **What it's for:** A floor of 0.5 s/lap on each car's pace uncertainty,
   so a few consistent laps can't make the engine certain of a result the
   rest of the race can still change
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
 
 ## frontend/src/bridge.rs + routes.rs debug mode (Sprint 5)
 - **Source:** Claude (Claude Code), at the team's request, on top of
@@ -143,4 +143,4 @@ the format and the explanation requirement.
   turns each prediction into a `DashboardView`, renders Jose's out-of-band
   fragments and pushes them to every browser on the frontend's `/ws`.
   `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
-- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/19)>
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
