@@ -144,3 +144,17 @@ the format and the explanation requirement.
   fragments and pushes them to every browser on the frontend's `/ws`.
   `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Live header, gaps and placeholder panels (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request, extending the
+  Sprint 5 bridge and Jose's `live_updates.rs`
+- **What it's for:** Live updates used to swap only the predictions and
+  track map, so the lap, gaps, tyres and session stayed on the page-load
+  sample numbers during a race. Each update now also resends the lap,
+  tyres (our car's compound, age and stops), session (with the safety car
+  or other flag) and gaps panels. Before data arrives, and for the
+  recommendation panels that aren't wired yet, the page shows dashes and
+  "not live yet" instead of sample numbers. Touches `bridge.rs`,
+  `live_updates.rs`, `templates/header.rs`, `templates/panels.rs` and
+  `view.rs`
+- **PR:** not opened yet
