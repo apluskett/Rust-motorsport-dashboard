@@ -157,4 +157,4 @@ the format and the explanation requirement.
   "not live yet" instead of sample numbers. Touches `bridge.rs`,
   `live_updates.rs`, `templates/header.rs`, `templates/panels.rs` and
   `view.rs`
-- **PR:** not opened yet
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>
