@@ -77,3 +77,11 @@ the format and the explanation requirement.
   of race pace. The link keeps the session's flag history and resends it on
   every connection so a reconnect never loses a safety-car period
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## ingestion/src/Ingestion/send_test_grid.py
+- **Source:** Claude
+- **What it's for:** Sends a synthetic 20-car grid straight to the backend so
+  prediction timings can be measured on a full field without needing a
+  replay archive. The single-car contract example makes every probability
+  trivially 1.0 and understates the simulation cost by roughly 20x
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
