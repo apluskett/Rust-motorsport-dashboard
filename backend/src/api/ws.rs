@@ -3,11 +3,21 @@ use axum::{
     response::Response,
 };
 
-pub async fn ws_handler(ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(handle_browser_socket)
+use axum::extract::State;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::AppState;
+
+pub async fn ws_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
+    let predictions = app.predictions.subscribe();
+    ws.on_upgrade(move |socket| handle_browser_socket(socket, predictions))
 }
 
-async fn handle_browser_socket(mut socket: WebSocket) {
+async fn handle_browser_socket(
+    mut socket: WebSocket,
+    mut predictions: broadcast::Receiver<String>,
+) {
     println!("Browser client connected");
 
     // Send the greeting first.
@@ -17,30 +27,58 @@ async fn handle_browser_socket(mut socket: WebSocket) {
         return; // Client disconnected during the handshake.
     }
 
-    // Wait for messages from the browser.
-    while let Some(result) = socket.recv().await {
-        match result {
-            Ok(Message::Text(text)) => {
-                println!("Browser says: {}", text.as_str());
+    // Wait for messages from the browser or new race predictions.
+    loop {
+        tokio::select! {
+            // Handle incoming browser messages.
+            result = socket.recv() => {
+                match result {
+                    Some(Ok(Message::Text(text))) => {
+                        println!("Browser says: {}", text.as_str());
 
-                let reply = Message::Text(format!("echo: {}", text).into());
+                        let reply = Message::Text(format!("echo: {}", text).into());
 
-                if socket.send(reply).await.is_err() {
-                    break;
+                        if socket.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+
+                    Some(Ok(Message::Close(_))) | None => {
+                        break; // Browser closed the connection.
+                    }
+
+                    Some(Ok(_)) => {
+                        // Ignore ping, pong, and binary messages.
+                    }
+
+                    Some(Err(error)) => {
+                        eprintln!("WebSocket error: {error}");
+                        break;
+                    }
                 }
             }
 
-            Ok(Message::Close(_)) => {
-                break; // Browser closed the connection.
-            }
+            // Handle new race predictions.
+            result = predictions.recv() => {
+                match result {
+                    Ok(json) => {
+                        if socket.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
 
-            Ok(_) => {
-                // Ignore ping, pong, and binary messages.
-            }
+                    Err(RecvError::Closed) => {
+                        break; // No more predictions are coming.
+                    }
 
-            Err(error) => {
-                eprintln!("WebSocket error: {error}");
-                break;
+                    Err(RecvError::Lagged(missed)) => {
+                        // This browser fell behind. Skip to the current
+                        // prediction rather than holding the channel open
+                        // for every other client.
+                        eprintln!("Browser missed {missed} predictions");
+                        continue;
+                    }
+                }
             }
         }
     }

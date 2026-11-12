@@ -1,5 +1,5 @@
 mod machine_learning_handler;
-mod monte_carlo;
+pub mod monte_carlo;
 
 use machine_learning_handler::Model;
 

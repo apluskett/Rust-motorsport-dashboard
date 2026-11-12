@@ -18,6 +18,10 @@ use axum::{
 };
 use serde::Serialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+use crate::race_state::store::RaceStore;
 
 #[derive(Serialize)]
 struct RaceResponse {
@@ -70,15 +74,31 @@ async fn send_response(socket: &mut WebSocket, response: RaceResponse) -> bool {
     }
 }
 
+/// Shared across every connection. Cloned per request, so each field is
+/// cheap to clone: `PgPool` and `Arc` are handles, and a broadcast
+/// `Sender` is just a handle to the shared ring buffer.
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub store: Arc<RaceStore>,
+    pub predictions: broadcast::Sender<String>,
+}
+
 async fn health_handler() -> &'static str {
     "OK"
 }
 
-async fn ingest_handler(ws: WebSocketUpgrade, State(pool): State<PgPool>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, pool))
+async fn ingest_handler(ws: WebSocketUpgrade, State(app): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, app))
 }
 
-async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
+async fn handle_socket(mut socket: WebSocket, app: AppState) {
+    let AppState {
+        pool,
+        store,
+        predictions: _,
+    } = app;
+
     let mut session_id: Option<i64> = None;
 
     println!("WebSocket client connected");
@@ -204,6 +224,8 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                             race_state.driver_number,
                             race_state.position.unwrap_or(0)
                         );
+                        // Keep the live grid current for the prediction loop.
+                        store.update(race_state);
                     }
 
                     "session_start" => {
@@ -419,11 +441,28 @@ async fn main() {
 
     println!("Connected to PostgreSQL");
 
+    let store = Arc::new(RaceStore::new());
+
+    // 16 is enough slack for a browser that stalls briefly. A client that
+    // falls further behind gets a Lagged error and skips ahead rather than
+    // holding the sender up; handled in api/ws.rs.
+    let (predictions, _) = broadcast::channel::<String>(16);
+
+    let app_state = AppState {
+        pool,
+        store,
+        predictions,
+    };
+
+    // Start the prediction loop. It holds its own handles, so the router
+    // below keeps the originals.
+    api::broadcast::spawn(app_state.store.clone(), app_state.predictions.clone());
+
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
-        .with_state(pool);
+        .with_state(app_state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
 

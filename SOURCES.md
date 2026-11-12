@@ -41,3 +41,30 @@ the format and the explanation requirement.
 - **What it's for:** Browser-facing WebSocket endpoint — server sends a
   greeting on connect, then echoes what the client sends
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/16)>
+
+## backend/src/race_state/store.rs
+- **Source:** Written by Zack; Claude described the shape and flagged the
+  missing `Default` impl
+- **What it's for:** Holds the latest timing update per driver so the
+  prediction loop has a current grid to simulate
+- **PR:** <fill in after opening>
+
+## backend/src/api/broadcast.rs
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Timer loop that snapshots race state, runs the Monte
+  Carlo simulation off the async runtime, and publishes results to all
+  connected browsers
+- **PR:** <fill in after opening>
+
+## backend/src/api/ws.rs — prediction fan-out
+- **Source:** Written by Zack; Claude supplied the `tokio::select!` skeleton
+  and the three `RecvError` cases to handle
+- **What it's for:** Subscribes each browser to the prediction broadcast and
+  forwards messages, skipping ahead rather than stalling when a client lags
+- **PR:** <fill in after opening>
+
+## ingestion/src/Ingestion/send_test_grid.py
+- **Source:** Claude
+- **What it's for:** Sends a synthetic 20-car grid so prediction timings are
+  measured against a realistic field rather than the single-car example
+- **PR:** <fill in after opening>
