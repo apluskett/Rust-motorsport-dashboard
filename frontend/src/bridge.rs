@@ -24,10 +24,11 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
-use tokio::sync::{RwLock, broadcast, broadcast::error::RecvError};
+use tokio::sync::{Mutex, broadcast, broadcast::error::RecvError};
 use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
+use crate::replay::{Replay, ReplayBuffer, Update};
 use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, TrackCar};
 
 /// Positions shown for "our car": the most likely few, in position order.
@@ -38,25 +39,51 @@ const WINNERS_SHOWN: usize = 5;
 const DEFAULT_LAP_S: f64 = 75.0;
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
-/// The latest rendered update, and a channel that sends each new one.
+/// Shared dashboard updates and replay history.
 #[derive(Clone)]
 pub struct Live {
-    latest: Arc<RwLock<Option<String>>>,
-    updates: broadcast::Sender<String>,
+    updates: broadcast::Sender<Update>,
+    history: Arc<Mutex<ReplayBuffer>>,
 }
 
 impl Live {
     pub fn new() -> Self {
         Self {
-            latest: Arc::new(RwLock::new(None)),
             updates: broadcast::channel(16).0,
+            history: Arc::new(Mutex::new(ReplayBuffer::new(100))),
         }
     }
 
+    // Store updates and broadcast them in sequence order.
     async fn publish(&self, html: String) {
-        *self.latest.write().await = Some(html.clone());
-        // No browsers connected is fine: the next one gets `latest`.
-        let _ = self.updates.send(html);
+        let mut history = self.history.lock().await;
+        let update = history.push(html);
+
+        // Keep the lock until the broadcast is sent so that
+        // concurrent publishers cannot reorder messages.
+        let _ = self.updates.send(update);
+    }
+
+    // Find the messages needed to catch a browser up.
+    async fn replay_batch(&self, last_seq: u64) -> (Vec<Update>, bool) {
+        let history = self.history.lock().await;
+
+        let Some(latest) = history.latest() else {
+            return (Vec::new(), false);
+        };
+
+        // The server may have restarted and reset its sequence.
+        if last_seq > latest.seq {
+            return (vec![latest.clone()], true);
+        }
+
+        match history.since(last_seq) {
+            Replay::Messages(messages) => (messages, false),
+
+            // History expired. The newest update contains the
+            // complete dashboard panels, so it can resync the client.
+            Replay::TooOld => (vec![latest.clone()], true),
+        }
     }
 }
 
@@ -100,37 +127,133 @@ async fn run(url: String, live: Live) {
     }
 }
 
+// --- PredictionRecord -> DashboardView ---------------------------------------
+
 // --- Browser side ------------------------------------------------------------
+
+// Reconnecting browsers tell us their last processed sequence.
+#[derive(Debug, Deserialize)]
+struct ResumeRequest {
+    #[serde(rename = "type")]
+    kind: String,
+    last_seq: u64,
+}
+
+fn parse_resume(text: &str) -> Option<u64> {
+    let request: ResumeRequest = serde_json::from_str(text).ok()?;
+
+    if request.kind == "resume" {
+        Some(request.last_seq)
+    } else {
+        None
+    }
+}
+
+// Attach a sequence number to the HTML without changing the panels.
+fn frame(update: &Update, reset: bool) -> String {
+    format!(
+        "<!-- sprint6 seq={} reset={} -->\n{}",
+        update.seq,
+        if reset { 1 } else { 0 },
+        update.html
+    )
+}
+
+// Replay stored updates, or send a complete current snapshot.
+async fn replay_to(socket: &mut WebSocket, live: &Live, cursor: &mut u64) -> bool {
+    let (messages, reset) = live.replay_batch(*cursor).await;
+
+    for update in messages {
+        let html = frame(&update, reset);
+
+        if socket.send(Message::Text(html.into())).await.is_err() {
+            return false;
+        }
+
+        *cursor = update.seq;
+    }
+
+    true
+}
 
 pub async fn browser_ws(ws: WebSocketUpgrade, State(live): State<Live>) -> Response {
     ws.on_upgrade(move |socket| serve_browser(socket, live))
 }
 
 async fn serve_browser(mut socket: WebSocket, live: Live) {
-    // Subscribe before reading the latest, so nothing made in between is missed.
+    // Subscribe first so updates made during the handshake are queued.
     let mut updates = live.updates.subscribe();
-    let latest = live.latest.read().await.clone();
-    if let Some(html) = latest
-        && socket.send(Message::Text(html.into())).await.is_err()
-    {
+
+    // Wait for the browser's resume request.
+    let Some(Ok(Message::Text(text))) = socket.recv().await else {
+        return;
+    };
+
+    let Some(mut cursor) = parse_resume(&text) else {
+        return;
+    };
+
+    // Catch up before processing live broadcasts.
+    if !replay_to(&mut socket, &live, &mut cursor).await {
         return;
     }
+
     loop {
         tokio::select! {
-            update = updates.recv() => match update {
-                Ok(html) => {
-                    if socket.send(Message::Text(html.into())).await.is_err() {
-                        break;
+            received = updates.recv() => {
+                match received {
+                    Ok(update) if update.seq <= cursor => {
+                        // Already delivered during replay.
                     }
+
+                    Ok(update) if update.seq == cursor + 1 => {
+                        let html = frame(&update, false);
+
+                        if socket
+                            .send(Message::Text(html.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+
+                        cursor = update.seq;
+                    }
+
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // A sequence gap occurred. Recover from history.
+                        if !replay_to(&mut socket, &live, &mut cursor).await {
+                            break;
+                        }
+                    }
+
+                    Err(RecvError::Closed) => break,
                 }
-                // Each update replaces the whole panel, so skipping is safe.
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {} // the browser has nothing to say
-            },
+            }
+
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_)))
+                    | Some(Err(_))
+                    | None => break,
+
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(last_seq) = parse_resume(&text) {
+                            cursor = last_seq;
+
+                            if !replay_to(
+                                &mut socket,
+                                &live,
+                                &mut cursor,
+                            ).await {
+                                break;
+                            }
+                        }
+                    }
+
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
 }
@@ -312,6 +435,110 @@ fn cars_on_track(record: &Record) -> Vec<TrackCar> {
 mod tests {
     use super::*;
 
+    // Sprint 6: Check that updates are stored in order.
+    #[tokio::test]
+    async fn published_updates_are_stored_in_sequence() {
+        let live = Live::new();
+
+        live.publish("First".into()).await;
+        live.publish("Second".into()).await;
+
+        let (updates, reset) = live.replay_batch(0).await;
+
+        assert!(!reset);
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].seq, 1);
+        assert_eq!(updates[0].html, "First");
+        assert_eq!(updates[1].seq, 2);
+        assert_eq!(updates[1].html, "Second");
+    }
+
+    // Sprint 6: Recover messages missed during a disconnect.
+    #[tokio::test]
+    async fn reconnect_recovers_missed_updates() {
+        let live = Live::new();
+
+        for text in ["First", "Second", "Third"] {
+            live.publish(text.into()).await;
+        }
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(!reset);
+        assert_eq!(
+            updates.iter().map(|u| u.seq).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+    }
+
+    // Sprint 6: Do not replay messages already received.
+    #[tokio::test]
+    async fn current_client_has_no_backlog() {
+        let live = Live::new();
+
+        live.publish("First".into()).await;
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(updates.is_empty());
+        assert!(!reset);
+    }
+
+    // Sprint 6: Send the latest update when history expires.
+    #[tokio::test]
+    async fn expired_history_resets_to_latest() {
+        let live = Live::new();
+
+        for i in 1..=105 {
+            live.publish(format!("Update {i}")).await;
+        }
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(reset);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].seq, 105);
+        assert_eq!(updates[0].html, "Update 105");
+    }
+
+    // Sprint 6: Handle a client cursor from before a server restart.
+    #[tokio::test]
+    async fn server_restart_resets_cursor() {
+        let live = Live::new();
+
+        live.publish("New session".into()).await;
+
+        let (updates, reset) = live.replay_batch(500).await;
+
+        assert!(reset);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].seq, 1);
+    }
+
+    // Sprint 6: Verify the sequence metadata sent to the browser.
+    #[test]
+    fn frames_include_sequence_metadata() {
+        let update = Update {
+            seq: 7,
+            html: "<div>Dashboard</div>".into(),
+        };
+
+        assert_eq!(
+            frame(&update, false),
+            "<!-- sprint6 seq=7 reset=0 -->\n<div>Dashboard</div>"
+        );
+    }
+
+    // Sprint 6: Check reconnect requests.
+    #[test]
+    fn parses_resume_requests() {
+        assert_eq!(parse_resume(r#"{"type":"resume","last_seq":12}"#), Some(12));
+
+        assert_eq!(parse_resume(r#"{"type":"other","last_seq":12}"#), None);
+
+        assert_eq!(parse_resume("invalid json"), None);
+    }
+
     /// Trimmed from a real São Paulo replay prediction.
     fn record(focus: bool) -> String {
         let focus = if focus {
@@ -323,6 +550,7 @@ mod tests {
         } else {
             "null"
         };
+
         format!(
             r#"{{"type": "prediction", "lap": 12, "total_laps": 71,
                 "track_status": "green", "sim_ms": 41.0,
@@ -351,9 +579,11 @@ mod tests {
     #[test]
     fn prediction_renders_both_panels_with_real_numbers() {
         let html = render(&record(false)).unwrap();
+
         assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 2);
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"track-map\""));
+
         // No focus car: likeliest winners.
         assert!(html.contains("56%") && html.contains("23%"));
         assert!(html.contains("NOR") && html.contains("ANT"));
@@ -363,11 +593,13 @@ mod tests {
     #[test]
     fn focus_car_shows_its_likeliest_positions_in_order() {
         let view = to_view(&serde_json::from_str(&record(true)).unwrap());
+
         let shown: Vec<(u32, u32)> = view
             .predictions
             .iter()
             .map(|p| (p.position, p.probability_pct.round() as u32))
             .collect();
+
         assert_eq!(shown, vec![(1, 56), (2, 22), (3, 12), (4, 6)]);
         assert!(view.predictions.iter().all(|p| p.car_number == 4));
         assert_eq!(view.gap_behind.as_ref().unwrap().position, 2);
@@ -379,8 +611,11 @@ mod tests {
     #[test]
     fn cars_are_spaced_by_gap_behind_the_leader() {
         let view = to_view(&serde_json::from_str(&record(false)).unwrap());
+
         assert_eq!(view.cars_on_track[0].progress, 0.0);
+
         let behind = view.cars_on_track[1].progress;
+
         // 1.824 s behind on a 74.36 s lap: just short of the line.
         assert!((behind - (1.0 - 1.824 / 74.36)).abs() < 1e-9);
     }
@@ -388,6 +623,7 @@ mod tests {
     #[test]
     fn waiting_page_shows_no_made_up_numbers() {
         let view = waiting_view("/ws");
+
         assert!(view.predictions.is_empty() && view.cars_on_track.is_empty());
         assert_eq!(view.ws_url.as_deref(), Some("/ws"));
     }

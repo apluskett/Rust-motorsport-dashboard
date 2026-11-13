@@ -1,4 +1,3 @@
-
 use std::collections::VecDeque;
 
 // A dashboard update with its sequence number.
@@ -66,6 +65,10 @@ impl ReplayBuffer {
                 .collect(),
         )
     }
+    // Sprint 6: Get the newest update for resynchronization.
+    pub fn latest(&self) -> Option<&Update> {
+        self.updates.back()
+    }
 }
 
 #[cfg(test)]
@@ -117,5 +120,20 @@ mod tests {
         buffer.push("Second".into());
 
         assert_eq!(buffer.since(2), Replay::Messages(vec![]));
+    }
+    //  Sprint 6: Test retrieving the latest update.
+    #[test]
+    fn returns_latest_update() {
+        let mut buffer = ReplayBuffer::new(2);
+
+        assert!(buffer.latest().is_none());
+
+        buffer.push("First".into());
+        buffer.push("Second".into());
+
+        let latest = buffer.latest().unwrap();
+
+        assert_eq!(latest.seq, 2);
+        assert_eq!(latest.html, "Second");
     }
 }
