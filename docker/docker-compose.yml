@@ -65,6 +65,13 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-msd}:${POSTGRES_PASSWORD:-msd_dev_password}@db:5432/${POSTGRES_DB:-motorsport}
       RUST_LOG: ${RUST_LOG:-info}
       BIND_ADDR: 0.0.0.0:3369
+      # Simulation runner (backend/src/simulation/runner.rs).
+      FOCUS_DRIVER: ${FOCUS_DRIVER:-}
+      SIM_ITERATIONS: ${SIM_ITERATIONS:-10000}
+      SIM_MIN_INTERVAL_MS: ${SIM_MIN_INTERVAL_MS:-2000}
+    volumes:
+      # predictions.jsonl lands here.
+      - backenddata:/data
     ports:
       - "${BACKEND_PORT:-3369}:3369"
     healthcheck:
@@ -136,3 +143,4 @@ volumes:
   pgdata:
   fastf1cache:
   captures:
+  backenddata:
