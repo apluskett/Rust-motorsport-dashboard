@@ -7,6 +7,10 @@
 
 use crate::track::{self, TrackOutline};
 
+/// Snapshot buttons, in seconds. The backend keeps the last 60 s
+/// (SNAPSHOT_RETAIN_S), so nothing here may be longer than that.
+pub const SNAPSHOT_WINDOWS: [u32; 6] = [5, 10, 15, 30, 45, 60];
+
 /// Everything one render of the dashboard needs.
 pub struct DashboardView {
     pub team_name: String,
@@ -26,7 +30,8 @@ pub struct DashboardView {
     pub predictions: Vec<PlacePrediction>,
     /// Snapshot windows offered in the footer, in seconds.
     pub snapshot_windows: Vec<u32>,
-    pub selected_snapshot: u32,
+    /// The window last captured, shown pressed. `None` until one is.
+    pub selected_snapshot: Option<u32>,
     /// Backend WebSocket URL for live updates. `None` renders the page
     /// static, with no connection attempt (Sprint 4).
     pub ws_url: Option<String>,
@@ -178,8 +183,8 @@ impl DashboardView {
                     probability_pct: 9.0,
                 },
             ],
-            snapshot_windows: vec![5, 10, 15, 30, 45, 60],
-            selected_snapshot: 15,
+            snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
+            selected_snapshot: Some(15),
             ws_url: None,
         }
     }

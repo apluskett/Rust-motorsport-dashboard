@@ -158,3 +158,19 @@ the format and the explanation requirement.
   `live_updates.rs`, `templates/header.rs`, `templates/panels.rs` and
   `view.rs`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>
+
+## Snapshot capture buttons + ring buffer (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The backend keeps the last 60 s (SNAPSHOT_RETAIN_S)
+  of timing updates, track status and predictions in memory
+  (`backend/src/snapshots.rs`). `POST /snapshots {"seconds": N}`
+  (`backend/src/api/snapshots.rs`) saves the last N seconds as one
+  `state_snapshots` row with `trigger_reason = 'capture'`, which keeps
+  captures apart from the periodic rows and is what the Sprint 9 data lake
+  export will select on. The dashboard's snapshot buttons post to the
+  frontend's `/snapshot` (`frontend/src/capture.rs`), which forwards to the
+  backend and re-renders the footer saying what was saved. Also touches
+  `main.rs`, `app.rs`, `db_writer/mod.rs`, `routes.rs`, `view.rs`,
+  `templates/snapshot.rs` and `dashboard.css`; adds `reqwest` (no TLS) to
+  the frontend
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>

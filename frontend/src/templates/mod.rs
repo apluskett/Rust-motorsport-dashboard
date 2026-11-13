@@ -11,7 +11,7 @@ pub(crate) mod header;
 mod layout;
 pub(crate) mod panels;
 pub(crate) mod predictions;
-mod snapshot;
+pub(crate) mod snapshot;
 
 pub use layout::dashboard_page;
 

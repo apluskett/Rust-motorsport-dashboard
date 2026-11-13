@@ -5,10 +5,12 @@ mod app;
 mod db_writer;
 mod race_state;
 mod simulation;
+mod snapshots;
 
 use crate::app::AppState;
 use crate::race_state::live::LiveError;
 use crate::race_state::state::{RaceMessage, RaceState, SessionStart, TrackStatus};
+use crate::snapshots::EntryKind;
 
 use axum::{
     Router,
@@ -17,7 +19,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use serde::Serialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -198,6 +200,11 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             }
                             continue;
                         }
+
+                        // Buffer for snapshot capture even if the database is down.
+                        state
+                            .snapshots
+                            .record(EntryKind::TimingUpdate, payload_json.clone());
 
                         let lap: i16 = race_state
                             .lap_number
@@ -406,6 +413,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             continue;
                         }
 
+                        let status_json = message.payload.clone();
                         let status = match serde_json::from_value::<TrackStatus>(message.payload) {
                             Ok(status) => status,
                             Err(error) => {
@@ -439,6 +447,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             }
                             continue;
                         }
+                        state.snapshots.record(EntryKind::TrackStatus, status_json);
                         println!(
                             "Track status: {:?} at {}",
                             status.status, status.recorded_at
@@ -506,6 +515,11 @@ async fn main() {
     println!("Connected to PostgreSQL");
 
     let (state, sim_rx) = AppState::new(pool);
+    // Subscribed before the runner starts, so no prediction is missed.
+    tokio::spawn(snapshots::record_predictions(
+        state.snapshots.clone(),
+        state.predictions.subscribe(),
+    ));
     tokio::spawn(simulation::runner::run(
         state.clone(),
         simulation::runner::RunnerSettings::from_env(),
@@ -516,6 +530,7 @@ async fn main() {
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
+        .route("/snapshots", post(api::snapshots::capture_handler))
         .with_state(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());

@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use tokio::sync::{RwLock, broadcast, watch};
 
 use crate::race_state::live::LiveRace;
+use crate::snapshots::Snapshots;
 
 /// Predictions buffered per browser socket before a slow one starts
 /// skipping old ones.
@@ -24,6 +25,8 @@ pub struct AppState {
     /// The newest prediction, so a browser that connects mid-race gets one
     /// straight away instead of waiting for the next run.
     pub latest_prediction: Arc<RwLock<Option<Arc<str>>>>,
+    /// The last minute of race data and predictions, for snapshot capture.
+    pub snapshots: Snapshots,
 }
 
 impl AppState {
@@ -36,6 +39,7 @@ impl AppState {
             sim_trigger: Arc::new(sim_trigger),
             predictions,
             latest_prediction: Arc::new(RwLock::new(None)),
+            snapshots: Snapshots::from_env(),
         };
         (state, sim_rx)
     }

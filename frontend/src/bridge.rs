@@ -216,7 +216,7 @@ pub fn waiting_view(ws_url: &str) -> DashboardView {
 }
 
 /// The sample layout with every race-data field emptied. Only the team
-/// name, the circuit and the snapshot footer (not live yet) remain.
+/// name, the circuit and the snapshot buttons remain.
 fn blank_view() -> DashboardView {
     DashboardView {
         lap: 0,
@@ -229,6 +229,7 @@ fn blank_view() -> DashboardView {
         offensive: Recommendation::pending(),
         defensive: Recommendation::pending(),
         predictions: Vec::new(),
+        selected_snapshot: None,
         ..DashboardView::sample()
     }
 }
