@@ -114,7 +114,13 @@ fn recommendation(id: &str, title: &str, kind: &str, rec: &Recommendation) -> Ma
         section.panel.recs.(kind) id=(id) {
             h2.label { span.dot {} (title) }
             p.rec-text { (rec.text) }
-            p.rec-meta { "Model confidence: " (rec.confidence_pct) "%" }
+            p.rec-meta {
+                "Model confidence: "
+                @match rec.confidence_pct {
+                    Some(pct) => { (pct) "%" }
+                    None => { "—" }
+                }
+            }
         }
     }
 }
