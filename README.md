@@ -75,20 +75,73 @@ cd backend && cargo build && cd ..
 ### Run everything
 
 ```bash
-docker/podman compose -f (docker/docker)/(podman/podman)-compose.yml up --build
+cp docker/.env.example docker/.env    # once; adjust ports or add an F1 account
+docker compose -f docker/docker-compose.yml up --build    # or: podman compose ...
 ```
+
+That starts the database, the backend (port 3369) and the live ingestion
+client. The frontend sits behind the `frontend` profile until its
+Dockerfile exists (`--profile frontend`). If something else already
+uses port 5432, set `POSTGRES_PORT` in `docker/.env`.
 
 ### Run just one piece locally (while developing)
 
-```bash
-# Ingestion service
-cd ingestion && uv run python -m <package>.main
+Run Python commands from `ingestion/`, not `ingestion/src/Ingestion`.
 
-# Backend
-cd backend && cargo run
+```bash
+# Database only
+docker compose -f docker/docker-compose.yml up -d db
+
+# Backend (needs the database)
+cd backend
+DATABASE_URL=postgres://msd:msd_dev_password@localhost:5432/motorsport cargo run
+
+# Live ingestion client (needs the backend). Records every frame to
+# captures/<date>.jsonl; CAPTURE=0 turns that off.
+cd ingestion
+BACKEND_WS_URL=ws://localhost:3369/ingest uv run python src/Ingestion/fastf1_client.py
 
 # Frontend
 cd frontend && cargo run
+```
+
+### Replay a past race (demos and testing)
+
+There is no live F1 session on a weekday, so demos run on a recorded
+race. `replay.py` feeds it through exactly the same code path as the
+live client: shaping, the backend link, `/ingest`.
+
+```bash
+cd ingestion
+
+# Replay a capture file at 10x real time
+uv run python src/Ingestion/replay.py file captures/2025-sao-paulo-race.jsonl \
+    --speed 10 --from-lap 2
+
+# Or download a past race from F1's archive first. Needs an F1 account
+# in F1_USERNAME / F1_PASSWORD. --save keeps it for next time.
+uv run python src/Ingestion/replay.py archive 2025 "São Paulo Grand Prix" Race \
+    --save captures/2025-sao-paulo-race.jsonl --speed 10 --from-lap 2
+```
+
+- `--from-lap 2`, not 1: F1 reports lap 1 before the start, so
+  `--from-lap 1` spends the replay on the pre-race. Frames before the
+  chosen lap are sent without waiting.
+- `--speed 0` sends everything as fast as possible; `--download-only`
+  saves without replaying; `--url` points at a backend other than
+  `ws://localhost:3369/ingest`.
+- `captures/` is gitignored (each race is ~12 MB), so each machine
+  downloads its own.
+- A healthy replay ends with a line like
+  `Done. pipeline={...} link={'acked_timing_update': ..., 'acked_track_status': 10, ...}`
+  and no `nacked_` counts.
+
+### Tests
+
+```bash
+cd ingestion && uv run pytest                    # ingestion
+uv run --with jsonschema python contracts/validate_contract.py   # contract, from the repo root
+cd backend && cargo test                         # backend
 ```
 
 ---
