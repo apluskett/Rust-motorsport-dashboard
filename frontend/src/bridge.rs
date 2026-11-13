@@ -7,7 +7,7 @@
 //! ```text
 //! backend /ws (JSON) -> run(): one client connection, reconnects
 //!   -> render(): PredictionRecord -> DashboardView -> live_updates HTML
-//!   -> Live: latest fragment + broadcast -> browser_ws(): every browser on /ws
+//!   -> Live: replay history + broadcast -> browser_ws(): browsers on /ws
 //! ```
 //!
 //! Only the fields the panels need are read here; serde ignores the rest,
@@ -24,39 +24,77 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
-use tokio::sync::{RwLock, broadcast, broadcast::error::RecvError};
+use tokio::sync::{Mutex, broadcast, broadcast::error::RecvError};
 use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
+use crate::replay::{Replay, ReplayBuffer, Update};
 use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, Recommendation, TrackCar};
 
 /// Positions shown for "our car": the most likely few, in position order.
 const FOCUS_POSITIONS_SHOWN: usize = 4;
+
 /// Cars shown when no focus car is set: the likeliest winners.
 const WINNERS_SHOWN: usize = 5;
+
 /// Lap time assumed for spacing dots until a real one arrives.
 const DEFAULT_LAP_S: f64 = 75.0;
+
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
-/// The latest rendered update, and a channel that sends each new one.
+// Don't wait forever for older browsers that don't send a resume message.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Shared dashboard updates and replay history.
 #[derive(Clone)]
 pub struct Live {
-    latest: Arc<RwLock<Option<String>>>,
-    updates: broadcast::Sender<String>,
+    updates: broadcast::Sender<Update>,
+    history: Arc<Mutex<ReplayBuffer>>,
 }
 
 impl Live {
     pub fn new() -> Self {
         Self {
-            latest: Arc::new(RwLock::new(None)),
             updates: broadcast::channel(16).0,
+            history: Arc::new(Mutex::new(ReplayBuffer::new(100))),
         }
     }
 
+    // Store updates and broadcast them in sequence order.
     async fn publish(&self, html: String) {
-        *self.latest.write().await = Some(html.clone());
-        // No browsers connected is fine: the next one gets `latest`.
-        let _ = self.updates.send(html);
+        let mut history = self.history.lock().await;
+        let update = history.push(html);
+
+        // Keep the lock until the broadcast is sent so that
+        // concurrent publishers cannot reorder messages.
+        let _ = self.updates.send(update);
+    }
+
+    // Find the messages needed to catch a browser up.
+    async fn replay_batch(&self, last_seq: u64) -> (Vec<Update>, bool) {
+        let history = self.history.lock().await;
+
+        let Some(latest) = history.latest() else {
+            // The frontend may have restarted while a browser
+            // still remembers its previous sequence number.
+            //
+            // If no history exists yet, tell the connection
+            // to reset when its next update arrives.
+            return (Vec::new(), last_seq > 0);
+        };
+
+        // The server may have restarted and reset its sequence.
+        if last_seq > latest.seq {
+            return (vec![latest.clone()], true);
+        }
+
+        match history.since(last_seq) {
+            Replay::Messages(messages) => (messages, false),
+
+            // History expired. The newest update contains the
+            // complete dashboard panels, so it can resync the client.
+            Replay::TooOld => (vec![latest.clone()], true),
+        }
     }
 }
 
@@ -69,11 +107,13 @@ pub fn spawn(backend_url: String, live: Live) {
 
 async fn run(url: String, live: Live) {
     let mut delay = Duration::from_secs(1);
+
     loop {
         match connect_async(url.as_str()).await {
             Ok((mut stream, _)) => {
                 println!("Bridge connected to backend at {url}");
                 delay = Duration::from_secs(1);
+
                 while let Some(message) = stream.next().await {
                     match message {
                         Ok(BackendMessage::Text(text)) => {
@@ -81,20 +121,26 @@ async fn run(url: String, live: Live) {
                                 live.publish(html).await;
                             }
                         }
+
                         Ok(BackendMessage::Close(_)) => break,
+
                         Ok(_) => {}
+
                         Err(error) => {
                             eprintln!("Bridge lost the backend: {error}");
                             break;
                         }
                     }
                 }
+
                 eprintln!("Bridge disconnected from backend; reconnecting");
             }
+
             Err(error) => {
                 eprintln!("Bridge can't reach {url} ({error}); retrying in {delay:?}");
             }
         }
+
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(MAX_RECONNECT_DELAY);
     }
@@ -102,35 +148,168 @@ async fn run(url: String, live: Live) {
 
 // --- Browser side ------------------------------------------------------------
 
+// Reconnecting browsers tell us their last processed sequence.
+#[derive(Debug, Deserialize)]
+struct ResumeRequest {
+    #[serde(rename = "type")]
+    kind: String,
+    last_seq: u64,
+}
+
+fn parse_resume(text: &str) -> Option<u64> {
+    let request: ResumeRequest = serde_json::from_str(text).ok()?;
+
+    if request.kind == "resume" {
+        Some(request.last_seq)
+    } else {
+        None
+    }
+}
+
+// Attach a sequence number to the HTML without changing the panels.
+fn frame(update: &Update, reset: bool) -> String {
+    format!(
+        "<!-- sprint6 seq={} reset={} -->\n{}",
+        update.seq,
+        if reset { 1 } else { 0 },
+        update.html
+    )
+}
+
+// Replay stored updates, or send a complete current snapshot.
+//
+// pending_reset handles the case where a frontend restarts while
+// the browser still remembers a sequence from the previous run.
+async fn replay_to(
+    socket: &mut WebSocket,
+    live: &Live,
+    cursor: &mut u64,
+    pending_reset: &mut bool,
+) -> bool {
+    let (messages, reset) = live.replay_batch(*cursor).await;
+
+    // The browser remembers an old sequence, but the frontend
+    // has no history because it restarted.
+    //
+    // Start counting from zero and mark the next new update
+    // as a reset so the browser accepts sequence 1.
+    if reset && messages.is_empty() {
+        *cursor = 0;
+        *pending_reset = true;
+        return true;
+    }
+
+    for update in messages {
+        let html = frame(&update, reset || *pending_reset);
+
+        if socket.send(Message::Text(html.into())).await.is_err() {
+            return false;
+        }
+
+        *cursor = update.seq;
+        *pending_reset = false;
+    }
+
+    true
+}
+
 pub async fn browser_ws(ws: WebSocketUpgrade, State(live): State<Live>) -> Response {
     ws.on_upgrade(move |socket| serve_browser(socket, live))
 }
 
 async fn serve_browser(mut socket: WebSocket, live: Live) {
-    // Subscribe before reading the latest, so nothing made in between is missed.
+    // Subscribe first so updates made during the handshake are queued.
     let mut updates = live.updates.subscribe();
-    let latest = live.latest.read().await.clone();
-    if let Some(html) = latest
-        && socket.send(Message::Text(html.into())).await.is_err()
-    {
+
+    // New clients send their last sequence number.
+    // Older clients may not send one, so start from zero
+    // after a short timeout rather than waiting forever.
+    let mut cursor = match tokio::time::timeout(RESUME_TIMEOUT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => parse_resume(&text).unwrap_or(0),
+
+        Err(_) => 0,
+
+        _ => return,
+    };
+
+    let mut pending_reset = false;
+
+    // Catch up before processing live broadcasts.
+    if !replay_to(&mut socket, &live, &mut cursor, &mut pending_reset).await {
         return;
     }
+
     loop {
         tokio::select! {
-            update = updates.recv() => match update {
-                Ok(html) => {
-                    if socket.send(Message::Text(html.into())).await.is_err() {
-                        break;
+            received = updates.recv() => {
+                match received {
+                    Ok(update) if update.seq <= cursor => {
+                        // Already delivered during replay.
                     }
+
+                    Ok(update) if update.seq == cursor + 1 => {
+                        // If the frontend restarted, the first
+                        // new message must reset the browser's
+                        // remembered sequence number.
+                        let html = frame(&update, pending_reset);
+
+                        if socket
+                            .send(Message::Text(html.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+
+                        cursor = update.seq;
+                        pending_reset = false;
+                    }
+
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // A sequence gap occurred. Recover from history.
+                        if !replay_to(
+                            &mut socket,
+                            &live,
+                            &mut cursor,
+                            &mut pending_reset,
+                        )
+                        .await
+                        {
+                            break;
+                        }
+                    }
+
+                    Err(RecvError::Closed) => break,
                 }
-                // Each update replaces the whole panel, so skipping is safe.
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {} // the browser has nothing to say
-            },
+            }
+
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_)))
+                    | Some(Err(_))
+                    | None => break,
+
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(last_seq) = parse_resume(&text) {
+                            cursor = last_seq;
+                            pending_reset = false;
+
+                            if !replay_to(
+                                &mut socket,
+                                &live,
+                                &mut cursor,
+                                &mut pending_reset,
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                        }
+                    }
+
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
 }
@@ -141,18 +320,22 @@ async fn serve_browser(mut socket: WebSocket, live: Live) {
 struct Record {
     #[serde(rename = "type")]
     kind: String,
+
     // Defaulted so the backend's `hello` (no lap) parses and is skipped
     // quietly, instead of being logged as unreadable.
     #[serde(default)]
     lap: u32,
+
     total_laps: Option<u32>,
     session_type: Option<String>,
     /// `green`, `safety_car`, ... (the backend's `FlagState`).
     track_status: Option<String>,
     #[serde(default)]
     board: Vec<BoardRow>,
+
     #[serde(default)]
     predictions: Vec<Outcome>,
+
     focus: Option<Focus>,
 }
 
@@ -173,6 +356,7 @@ struct BoardRow {
 struct Outcome {
     driver_number: u32,
     win_prob: f64,
+
     /// `[0]` is P1.
     position_probs: Vec<f64>,
 }
@@ -196,14 +380,17 @@ struct Neighbour {
 pub fn render(json: &str) -> Option<String> {
     let record: Record = match serde_json::from_str(json) {
         Ok(record) => record,
+
         Err(error) => {
             eprintln!("Bridge skipped an unreadable backend message: {error}");
             return None;
         }
     };
+
     if record.kind != "prediction" {
         return None;
     }
+
     Some(dashboard_update(&to_view(&record)).into_string())
 }
 
@@ -212,6 +399,7 @@ pub fn render(json: &str) -> Option<String> {
 pub fn waiting_view(ws_url: &str) -> DashboardView {
     let mut view = blank_view();
     view.ws_url = Some(ws_url.to_owned());
+
     view
 }
 
@@ -259,17 +447,21 @@ fn to_view(record: &Record) -> DashboardView {
             .find(|r| r.driver_number == n)
             .and_then(|r| r.position)
     };
+
     let gap = |neighbour: &Option<Neighbour>, sign: f64| {
         let n = neighbour.as_ref()?;
+
         Some(Gap {
             position: position_of(n.driver_number)?,
             seconds: sign * n.gap_ms? as f64 / 1000.0,
         })
     };
+
     if let Some(focus) = &record.focus {
         view.gap_ahead = gap(&focus.ahead, 1.0);
         view.gap_behind = gap(&focus.behind, -1.0);
     }
+
     view
 }
 
@@ -317,9 +509,11 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
     {
         let mut likely: Vec<(usize, f64)> =
             outcome.position_probs.iter().copied().enumerate().collect();
+
         likely.sort_by(|a, b| b.1.total_cmp(&a.1));
         likely.truncate(FOCUS_POSITIONS_SHOWN);
         likely.sort_by_key(|&(i, _)| i);
+
         return likely
             .into_iter()
             .map(|(i, p)| PlacePrediction {
@@ -329,8 +523,11 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
             })
             .collect();
     }
+
     let mut winners: Vec<&Outcome> = record.predictions.iter().collect();
+
     winners.sort_by(|a, b| b.win_prob.total_cmp(&a.win_prob));
+
     winners
         .into_iter()
         .take(WINNERS_SHOWN)
@@ -354,25 +551,34 @@ fn cars_on_track(record: &Record) -> Vec<TrackCar> {
         .and_then(|r| r.last_lap_time_ms)
         .filter(|&ms| ms > 0)
         .map_or(DEFAULT_LAP_S, |ms| ms as f64 / 1000.0);
+
     let focus = record.focus.as_ref();
+
     let role = |n: u32| match focus {
         Some(f) if f.driver_number == n => CarRole::Own,
+
         Some(f) if f.ahead.as_ref().is_some_and(|a| a.driver_number == n) => CarRole::Ahead,
+
         Some(f) if f.behind.as_ref().is_some_and(|b| b.driver_number == n) => CarRole::Behind,
+
         _ => CarRole::Other,
     };
+
     record
         .board
         .iter()
         .filter(|r| r.position.is_some())
         .filter_map(|r| {
             let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
+
             Some(TrackCar {
                 label: r
                     .code
                     .clone()
                     .unwrap_or_else(|| r.driver_number.to_string()),
+
                 progress: (-gap_s / leader_lap_s).rem_euclid(1.0),
+
                 role: role(r.driver_number),
             })
         })
@@ -382,6 +588,171 @@ fn cars_on_track(record: &Record) -> Vec<TrackCar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Sprint 6: Check that updates are stored in order.
+    #[tokio::test]
+    async fn published_updates_are_stored_in_sequence() {
+        let live = Live::new();
+
+        live.publish("First".into()).await;
+        live.publish("Second".into()).await;
+
+        let (updates, reset) = live.replay_batch(0).await;
+
+        assert!(!reset);
+        assert_eq!(updates.len(), 2);
+
+        assert_eq!(updates[0].seq, 1);
+        assert_eq!(updates[0].html, "First");
+
+        assert_eq!(updates[1].seq, 2);
+        assert_eq!(updates[1].html, "Second");
+    }
+
+    // Sprint 6: Recover messages missed during a disconnect.
+    #[tokio::test]
+    async fn reconnect_recovers_missed_updates() {
+        let live = Live::new();
+
+        for text in ["First", "Second", "Third"] {
+            live.publish(text.into()).await;
+        }
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(!reset);
+
+        assert_eq!(
+            updates.iter().map(|u| u.seq).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+    }
+
+    // Sprint 6: Do not replay messages already received.
+    #[tokio::test]
+    async fn current_client_has_no_backlog() {
+        let live = Live::new();
+
+        live.publish("First".into()).await;
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(updates.is_empty());
+        assert!(!reset);
+    }
+
+    // Sprint 6: Send the latest update when history expires.
+    #[tokio::test]
+    async fn expired_history_resets_to_latest() {
+        let live = Live::new();
+
+        for i in 1..=105 {
+            live.publish(format!("Update {i}")).await;
+        }
+
+        let (updates, reset) = live.replay_batch(1).await;
+
+        assert!(reset);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].seq, 105);
+        assert_eq!(updates[0].html, "Update 105");
+    }
+
+    // Sprint 6: Handle a client cursor from before a server restart.
+    #[tokio::test]
+    async fn server_restart_resets_cursor() {
+        let live = Live::new();
+
+        live.publish("New session".into()).await;
+
+        let (updates, reset) = live.replay_batch(500).await;
+
+        assert!(reset);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].seq, 1);
+    }
+
+    // Sprint 6: Regression test for a frontend restart
+    // before any new update has been published.
+    //
+    // Previously, the browser could remember sequence 50,
+    // while the new frontend started counting from 1.
+    // That caused all new updates to be ignored.
+    #[tokio::test]
+    async fn empty_restart_history_resets_next_live_update() {
+        let live = Live::new();
+
+        // The browser received update 50 before restart.
+        let mut cursor = 50;
+        let mut pending_reset = false;
+
+        // The new frontend has no replay history yet.
+        let (messages, reset) = live.replay_batch(cursor).await;
+
+        assert!(messages.is_empty());
+        assert!(reset);
+
+        // Apply the empty-history recovery.
+        if reset && messages.is_empty() {
+            cursor = 0;
+            pending_reset = true;
+        }
+
+        assert_eq!(cursor, 0);
+        assert!(pending_reset);
+
+        // Now the backend produces its first update.
+        let mut subscriber = live.updates.subscribe();
+
+        live.publish("First after restart".into()).await;
+
+        let update = subscriber.recv().await.unwrap();
+
+        // The server accepts sequence 1 instead of ignoring it.
+        assert_eq!(update.seq, cursor + 1);
+
+        // The reset flag tells the browser to accept
+        // the new sequence even though it previously saw 50.
+        assert_eq!(
+            frame(&update, pending_reset),
+            "<!-- sprint6 seq=1 reset=1 -->\nFirst after restart"
+        );
+
+        cursor = update.seq;
+        pending_reset = false;
+
+        assert_eq!(cursor, 1);
+        assert!(!pending_reset);
+    }
+
+    // Sprint 6: Verify the sequence metadata sent to the browser.
+    #[test]
+    fn frames_include_sequence_metadata() {
+        let update = Update {
+            seq: 7,
+            html: "<div>Dashboard</div>".into(),
+        };
+
+        assert_eq!(
+            frame(&update, false),
+            "<!-- sprint6 seq=7 reset=0 -->\n<div>Dashboard</div>"
+        );
+
+        assert_eq!(
+            frame(&update, true),
+            "<!-- sprint6 seq=7 reset=1 -->\n<div>Dashboard</div>"
+        );
+    }
+
+    // Sprint 6: Check reconnect requests.
+    #[test]
+    fn parses_resume_requests() {
+        assert_eq!(parse_resume(r#"{"type":"resume","last_seq":12}"#), Some(12));
+
+        assert_eq!(parse_resume(r#"{"type":"other","last_seq":12}"#), None);
+
+        assert_eq!(parse_resume("invalid json"), None);
+    }
 
     /// Trimmed from a real São Paulo replay prediction.
     fn record(focus: bool) -> String {
@@ -398,6 +769,7 @@ mod tests {
         } else {
             "null"
         };
+
         format!(
             r#"{{"type": "prediction", "lap": 12, "total_laps": 71,
                 "track_status": "{status}", "session_type": "R",
@@ -432,6 +804,7 @@ mod tests {
         assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"track-map\""));
+
         // No focus car: likeliest winners.
         assert!(html.contains("56%") && html.contains("23%"));
         assert!(html.contains("NOR") && html.contains("ANT"));
@@ -441,16 +814,23 @@ mod tests {
     #[test]
     fn focus_car_shows_its_likeliest_positions_in_order() {
         let view = to_view(&serde_json::from_str(&record(true)).unwrap());
+
         let shown: Vec<(u32, u32)> = view
             .predictions
             .iter()
             .map(|p| (p.position, p.probability_pct.round() as u32))
             .collect();
+
         assert_eq!(shown, vec![(1, 56), (2, 22), (3, 12), (4, 6)]);
+
         assert!(view.predictions.iter().all(|p| p.car_number == 4));
+
         assert_eq!(view.gap_behind.as_ref().unwrap().position, 2);
+
         assert!(matches!(view.cars_on_track[0].role, CarRole::Own));
+
         assert!(matches!(view.cars_on_track[1].role, CarRole::Behind));
+
         assert_eq!((view.lap, view.total_laps), (12, 71));
         assert_eq!(view.tyres.as_deref(), Some("MEDIUM · 9 laps · 1 stop"));
         assert_eq!(view.session, "Race");
@@ -477,15 +857,20 @@ mod tests {
     #[test]
     fn cars_are_spaced_by_gap_behind_the_leader() {
         let view = to_view(&serde_json::from_str(&record(false)).unwrap());
+
         assert_eq!(view.cars_on_track[0].progress, 0.0);
+
         let behind = view.cars_on_track[1].progress;
-        // 1.824 s behind on a 74.36 s lap: just short of the line.
+
+        // 1.824 s behind on a 74.36 s lap:
+        // just short of the start/finish line.
         assert!((behind - (1.0 - 1.824 / 74.36)).abs() < 1e-9);
     }
 
     #[test]
     fn waiting_page_shows_no_made_up_numbers() {
         let view = waiting_view("/ws");
+
         assert!(view.predictions.is_empty() && view.cars_on_track.is_empty());
         assert!(view.gap_ahead.is_none() && view.gap_behind.is_none() && view.tyres.is_none());
         assert_eq!(view.total_laps, 0);

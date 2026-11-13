@@ -9,6 +9,7 @@
 mod bridge;
 mod capture;
 mod live_updates;
+mod replay;
 mod routes;
 mod templates;
 mod track;
