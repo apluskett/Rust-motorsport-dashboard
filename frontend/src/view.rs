@@ -7,13 +7,18 @@
 
 use crate::track::{self, TrackOutline};
 
+/// Snapshot buttons, in seconds. The backend keeps the last 60 s
+/// (SNAPSHOT_RETAIN_S), so nothing here may be longer than that.
+pub const SNAPSHOT_WINDOWS: [u32; 6] = [5, 10, 15, 30, 45, 60];
+
 /// Everything one render of the dashboard needs.
 pub struct DashboardView {
     pub team_name: String,
     pub lap: u32,
     pub total_laps: u32,
-    /// Front-left tyre degradation, 0–100.
-    pub tyre_deg_pct: u8,
+    /// Our car's tyres, e.g. "MEDIUM · 12 laps · 1 stop". `None` shows a
+    /// dash. (Timing data has compound and age, not a wear percentage.)
+    pub tyres: Option<String>,
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
@@ -25,7 +30,8 @@ pub struct DashboardView {
     pub predictions: Vec<PlacePrediction>,
     /// Snapshot windows offered in the footer, in seconds.
     pub snapshot_windows: Vec<u32>,
-    pub selected_snapshot: u32,
+    /// The window last captured, shown pressed. `None` until one is.
+    pub selected_snapshot: Option<u32>,
     /// Backend WebSocket URL for live updates. `None` renders the page
     /// static, with no connection attempt (Sprint 4).
     pub ws_url: Option<String>,
@@ -60,8 +66,19 @@ pub enum CarRole {
 
 pub struct Recommendation {
     pub text: String,
-    /// Model confidence, 0–100.
-    pub confidence_pct: u8,
+    /// Model confidence, 0–100. `None` shows a dash.
+    pub confidence_pct: Option<u8>,
+}
+
+impl Recommendation {
+    /// Shown until the strategy recommendations are wired in, so the panel
+    /// never shows a made-up call as if it were live.
+    pub fn pending() -> Self {
+        Self {
+            text: "Strategy recommendations are not live yet.".into(),
+            confidence_pct: None,
+        }
+    }
 }
 
 /// Probability that our car finishes in a given position.
@@ -79,7 +96,7 @@ impl DashboardView {
             team_name: "Cadillac F1".into(),
             lap: 34,
             total_laps: 58,
-            tyre_deg_pct: 62,
+            tyres: Some("SOFT · 14 laps · 1 stop".into()),
             session: "Race".into(),
             gap_ahead: Some(Gap {
                 position: 4,
@@ -136,13 +153,13 @@ impl DashboardView {
                 text: "Undercut window open — car ahead (P4) pace dropping 0.3s/lap. \
                        Pit within 2 laps for high overtake probability."
                     .into(),
-                confidence_pct: 78,
+                confidence_pct: Some(78),
             },
             defensive: Recommendation {
                 text: "P6 within undercut range in 3 laps. Extend stint by 1–2 laps to cover, \
                        tyre deg permitting."
                     .into(),
-                confidence_pct: 64,
+                confidence_pct: Some(64),
             },
             predictions: vec![
                 PlacePrediction {
@@ -166,8 +183,8 @@ impl DashboardView {
                     probability_pct: 9.0,
                 },
             ],
-            snapshot_windows: vec![5, 10, 15, 30, 45, 60],
-            selected_snapshot: 15,
+            snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
+            selected_snapshot: Some(15),
             ws_url: None,
         }
     }

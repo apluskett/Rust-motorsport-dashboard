@@ -144,3 +144,33 @@ the format and the explanation requirement.
   fragments and pushes them to every browser on the frontend's `/ws`.
   `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Live header, gaps and placeholder panels (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request, extending the
+  Sprint 5 bridge and Jose's `live_updates.rs`
+- **What it's for:** Live updates used to swap only the predictions and
+  track map, so the lap, gaps, tyres and session stayed on the page-load
+  sample numbers during a race. Each update now also resends the lap,
+  tyres (our car's compound, age and stops), session (with the safety car
+  or other flag) and gaps panels. Before data arrives, and for the
+  recommendation panels that aren't wired yet, the page shows dashes and
+  "not live yet" instead of sample numbers. Touches `bridge.rs`,
+  `live_updates.rs`, `templates/header.rs`, `templates/panels.rs` and
+  `view.rs`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>
+
+## Snapshot capture buttons + ring buffer (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The backend keeps the last 60 s (SNAPSHOT_RETAIN_S)
+  of timing updates, track status and predictions in memory
+  (`backend/src/snapshots.rs`). `POST /snapshots {"seconds": N}`
+  (`backend/src/api/snapshots.rs`) saves the last N seconds as one
+  `state_snapshots` row with `trigger_reason = 'capture'`, which keeps
+  captures apart from the periodic rows and is what the Sprint 9 data lake
+  export will select on. The dashboard's snapshot buttons post to the
+  frontend's `/snapshot` (`frontend/src/capture.rs`), which forwards to the
+  backend and re-renders the footer saying what was saved. Also touches
+  `main.rs`, `app.rs`, `db_writer/mod.rs`, `routes.rs`, `view.rs`,
+  `templates/snapshot.rs` and `dashboard.css`; adds `reqwest` (no TLS) to
+  the frontend
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>

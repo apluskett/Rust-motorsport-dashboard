@@ -1,8 +1,12 @@
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 use maud::Markup;
 use tower_http::services::ServeDir;
 
 use crate::bridge::{self, Live};
+use crate::capture::{self, Capture};
 use crate::templates;
 
 /// Browser-facing socket for live updates (real data via the bridge).
@@ -25,7 +29,7 @@ async fn dashboard() -> Markup {
 }
 
 // Configure dashboard routes and static assets
-pub fn router(live: Live) -> Router {
+pub fn router(live: Live, capture: Capture) -> Router {
     let mut router = Router::new()
         .route("/", get(dashboard))
         .route(LIVE_WS, get(bridge::browser_ws));
@@ -33,7 +37,13 @@ pub fn router(live: Live) -> Router {
         println!("DASHBOARD_DEBUG=1: serving the simulated feed at {TEST_WS}");
         router = router.route(TEST_WS, get(crate::ws_test::ws_test_handler));
     }
-    router.with_state(live).nest_service(
+    let snapshots = Router::new()
+        .route(
+            crate::templates::snapshot::CAPTURE_PATH,
+            post(capture::capture),
+        )
+        .with_state(capture);
+    router.with_state(live).merge(snapshots).nest_service(
         "/static",
         ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")),
     )

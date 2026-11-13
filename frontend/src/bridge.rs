@@ -1,4 +1,3 @@
-
 //! Backend predictions -> dashboard HTML -> browsers.
 //!
 //! The backend's `/ws` sends JSON `PredictionRecord`s (see
@@ -30,7 +29,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
 use crate::replay::{Replay, ReplayBuffer, Update};
-use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, TrackCar};
+use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, Recommendation, TrackCar};
 
 /// Positions shown for "our car": the most likely few, in position order.
 const FOCUS_POSITIONS_SHOWN: usize = 4;
@@ -328,7 +327,9 @@ struct Record {
     lap: u32,
 
     total_laps: Option<u32>,
-
+    session_type: Option<String>,
+    /// `green`, `safety_car`, ... (the backend's `FlagState`).
+    track_status: Option<String>,
     #[serde(default)]
     board: Vec<BoardRow>,
 
@@ -345,6 +346,10 @@ struct BoardRow {
     position: Option<u32>,
     gap_to_leader_ms: Option<i64>,
     last_lap_time_ms: Option<i64>,
+    compound: Option<String>,
+    tyre_age_laps: Option<u32>,
+    #[serde(default)]
+    pit_stops: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,20 +397,46 @@ pub fn render(json: &str) -> Option<String> {
 /// The page before any prediction arrives: empty live panels, so nothing
 /// made up is ever shown as live.
 pub fn waiting_view(ws_url: &str) -> DashboardView {
-    let mut view = DashboardView::sample();
-
-    view.predictions.clear();
-    view.cars_on_track.clear();
+    let mut view = blank_view();
     view.ws_url = Some(ws_url.to_owned());
 
     view
 }
 
-fn to_view(record: &Record) -> DashboardView {
-    let mut view = DashboardView::sample();
+/// The sample layout with every race-data field emptied. Only the team
+/// name, the circuit and the snapshot buttons remain.
+fn blank_view() -> DashboardView {
+    DashboardView {
+        lap: 0,
+        total_laps: 0,
+        tyres: None,
+        session: "Waiting for data".into(),
+        gap_ahead: None,
+        gap_behind: None,
+        cars_on_track: Vec::new(),
+        offensive: Recommendation::pending(),
+        defensive: Recommendation::pending(),
+        predictions: Vec::new(),
+        selected_snapshot: None,
+        ..DashboardView::sample()
+    }
+}
 
+fn to_view(record: &Record) -> DashboardView {
+    let mut view = blank_view();
     view.lap = record.lap;
     view.total_laps = record.total_laps.unwrap_or(record.lap);
+    view.session = session(record);
+    view.tyres = record
+        .focus
+        .as_ref()
+        .and_then(|f| {
+            record
+                .board
+                .iter()
+                .find(|r| r.driver_number == f.driver_number)
+        })
+        .and_then(tyres);
     view.predictions = place_predictions(record);
     view.cars_on_track = cars_on_track(record);
 
@@ -432,6 +463,42 @@ fn to_view(record: &Record) -> DashboardView {
     }
 
     view
+}
+
+/// "Race", plus the flag whenever the field is not racing normally.
+fn session(record: &Record) -> String {
+    // The contract's codes (ingestion's shaping.py SESSION_TYPES).
+    let name = match record.session_type.as_deref() {
+        Some("R") => "Race",
+        Some("Q") => "Qualifying",
+        Some("SQ") => "Sprint qualifying",
+        Some("FP1") => "Practice 1",
+        Some("FP2") => "Practice 2",
+        Some("FP3") => "Practice 3",
+        Some(other) => other,
+        None => "Session",
+    };
+    let flag = match record.track_status.as_deref() {
+        Some("yellow") => "Yellow flag",
+        Some("safety_car") => "Safety car",
+        Some("vsc") => "Virtual safety car",
+        Some("vsc_ending") => "VSC ending",
+        Some("red") => "Red flag",
+        _ => return name.to_owned(),
+    };
+    format!("{name} · {flag}")
+}
+
+/// "MEDIUM · 12 laps · 1 stop", leaving out whatever timing hasn't sent.
+fn tyres(row: &BoardRow) -> Option<String> {
+    let compound = row.compound.clone()?;
+    let mut parts = vec![compound];
+    if let Some(age) = row.tyre_age_laps {
+        parts.push(format!("{age} lap{}", if age == 1 { "" } else { "s" }));
+    }
+    let stops = row.pit_stops;
+    parts.push(format!("{stops} stop{}", if stops == 1 { "" } else { "s" }));
+    Some(parts.join(" · "))
 }
 
 /// With a focus car: its most likely finishing positions. Without one: the
@@ -689,6 +756,10 @@ mod tests {
 
     /// Trimmed from a real São Paulo replay prediction.
     fn record(focus: bool) -> String {
+        record_with_status(focus, "green")
+    }
+
+    fn record_with_status(focus: bool, status: &str) -> String {
         let focus = if focus {
             r#"{"driver_number": 4, "position": 1, "ahead": null,
                 "behind": {"driver_number": 12, "gap_ms": 1824},
@@ -701,10 +772,12 @@ mod tests {
 
         format!(
             r#"{{"type": "prediction", "lap": 12, "total_laps": 71,
-                "track_status": "green", "sim_ms": 41.0,
+                "track_status": "{status}", "session_type": "R",
+                "sim_ms": 41.0,
                 "board": [
                   {{"driver_number": 4, "code": "NOR", "position": 1,
-                    "gap_to_leader_ms": 0, "last_lap_time_ms": 74360}},
+                    "gap_to_leader_ms": 0, "last_lap_time_ms": 74360,
+                    "compound": "MEDIUM", "tyre_age_laps": 9, "pit_stops": 1}},
                   {{"driver_number": 12, "code": "ANT", "position": 2,
                     "gap_to_leader_ms": 1824, "last_lap_time_ms": 74646}},
                   {{"driver_number": 5, "code": "BOR", "position": 20,
@@ -725,11 +798,10 @@ mod tests {
     }
 
     #[test]
-    fn prediction_renders_both_panels_with_real_numbers() {
+    fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
-
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 2);
-
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+        assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"track-map\""));
 
@@ -760,6 +832,26 @@ mod tests {
         assert!(matches!(view.cars_on_track[1].role, CarRole::Behind));
 
         assert_eq!((view.lap, view.total_laps), (12, 71));
+        assert_eq!(view.tyres.as_deref(), Some("MEDIUM · 9 laps · 1 stop"));
+        assert_eq!(view.session, "Race");
+    }
+
+    #[test]
+    fn session_shows_the_flag_when_the_field_is_neutralised() {
+        let view =
+            to_view(&serde_json::from_str(&record_with_status(false, "safety_car")).unwrap());
+        assert_eq!(view.session, "Race · Safety car");
+        // No focus car: no tyres to show, rather than someone else's.
+        assert_eq!(view.tyres, None);
+    }
+
+    #[test]
+    fn live_update_carries_no_sample_numbers() {
+        let html = render(&record(false)).unwrap();
+        let sample = DashboardView::sample();
+        assert!(!html.contains(&format!("{} / {}", sample.lap, sample.total_laps)));
+        assert!(!html.contains("+1.842") && !html.contains("-2.115"));
+        assert!(!html.contains(sample.tyres.as_deref().unwrap()));
     }
 
     #[test]
@@ -780,7 +872,9 @@ mod tests {
         let view = waiting_view("/ws");
 
         assert!(view.predictions.is_empty() && view.cars_on_track.is_empty());
-
+        assert!(view.gap_ahead.is_none() && view.gap_behind.is_none() && view.tyres.is_none());
+        assert_eq!(view.total_laps, 0);
+        assert_eq!(view.offensive.confidence_pct, None);
         assert_eq!(view.ws_url.as_deref(), Some("/ws"));
     }
 }
