@@ -47,7 +47,7 @@ the format and the explanation requirement.
   against FastF1's parser (`fastf1/_api.py`)
 - **What it's for:** Merges F1's partial live-timing frames and shapes them
   into contract `session_start` / `timing_update` / `heartbeat` messages
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## ingestion/src/Ingestion/backend_link.py, pipeline.py, replay.py + ingestion_tests/test_backend_link.py
 - **Source:** Claude (Claude Code). Archive download uses FastF1's F1
@@ -55,7 +55,7 @@ the format and the explanation requirement.
 - **What it's for:** Non-blocking sender to the backend's `/ingest` socket
   (seq, ack/nack, heartbeat, reconnect), the glue from F1 frames to it, and
   replay of captures or archived sessions through the same path
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## backend/src/simulation/monte_carlo.rs — pace uncertainty
 - **Source:** Claude (Claude Code), at the team's request, after replaying
@@ -65,7 +65,7 @@ the format and the explanation requirement.
   every car's base pace once from Normal(`base_lap_s`, `base_lap_sd_s`), so
   a pace estimated from one or two laps spreads the outcomes instead of
   deciding the race. 0 keeps the old behaviour (and seeded results)
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
 
 ## track_status message: shaping.py, pipeline.py, backend_link.py, replay.py, backend/src/main.rs, backend/src/race_state/state.rs, contracts/
 - **Source:** Claude (Claude Code). F1 TrackStatus codes checked against
@@ -85,3 +85,101 @@ the format and the explanation requirement.
   replay archive. The single-car contract example makes every probability
   trivially 1.0 and understates the simulation cost by roughly 20x
 - **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/18)>
+
+## Backend live race + simulation runner (Sprint 5)
+- **Files:** `backend/src/race_state/live.rs`, `backend/src/simulation/grid.rs`,
+  `backend/src/simulation/runner.rs`, `backend/src/app.rs`,
+  `backend/src/api/ws.rs` (rewritten), wiring in `backend/src/main.rs`
+- **Source:** Claude (Claude Code), at the team's request (see the PR)
+- **What it's for:** Live race state from validated timing updates, live state
+  turned into the Monte Carlo grid, the loop that runs the engine and
+  publishes each prediction to `predictions.jsonl`, `/ws` and Postgres
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Pace estimate and pit counting on real data (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (lap filter, `lap_sample`,
+  `shrink`), `backend/src/race_state/live.rs` (`race_started`)
+- **Source:** Claude (Claude Code), at the team's request, after replaying
+  the 2025 São Paulo GP archive. The shrinkage is the standard
+  normal-normal (conjugate Gaussian) update: a car's own pace estimate
+  combined with the field median as a prior, weighted by their variances
+- **What it's for:** Clean laps measured against the field's best, not the
+  car's own; thin evidence pulled toward the field and handed to the engine
+  as `base_lap_sd_s`; pre-race pit-lane trips (reconnaissance laps, a
+  pit-lane start) no longer counted as stops
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Safety car / VSC laps left out of pace (Sprint 5)
+- **Files:** `backend/src/race_state/live.rs` (flag timeline,
+  `apply_track_status`, neutralised-lap check), `backend/src/main.rs`
+  (`track_status` wiring), `backend/src/simulation/runner.rs`
+  (`track_status` in each prediction)
+- **Source:** Claude (Claude Code), at the team's request, after the 2025
+  São Paulo GP replay showed safety-car laps read as race pace. Timestamps
+  parsed with the `chrono` crate
+- **What it's for:** Keeps `track_status` changes as a timeline and leaves
+  any lap that overlaps a safety car, VSC or red flag out of the pace
+  estimate, checked by time so a resent or late flag change still applies
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Late pit stops and missing gaps in the grid builder (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (`stop_pays_off`, unknown-gap
+  handling), `backend/src/simulation/runner.rs` (lap count to the grid)
+- **Source:** Claude (Claude Code), at the team's request, after scoring
+  full replays of the 2025 São Paulo GP against the real result
+- **What it's for:** A car may stop again only if fresh tyres win back the
+  pit loss before the flag (the engine pitted the leader with one lap to
+  go). A missing gap means lapped only when the lap count says so (F1 sends
+  an empty gap when the leader pits and loses the lead)
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Pace uncertainty floor (Sprint 5)
+- **Files:** `backend/src/simulation/grid.rs` (`PACE_SD_FLOOR_S`)
+- **Source:** Claude (Claude Code), at the team's request. Value chosen by
+  replaying the 2025 São Paulo and Mexico City GPs through the backend and
+  scoring every prediction against the real result with position log loss
+  (a standard proper scoring rule for probability forecasts)
+- **What it's for:** A floor of 0.5 s/lap on each car's pace uncertainty,
+  so a few consistent laps can't make the engine certain of a result the
+  rest of the race can still change
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## frontend/src/bridge.rs + routes.rs debug mode (Sprint 5)
+- **Source:** Claude (Claude Code), at the team's request, on top of
+  Jose's `live_updates.rs` from #17
+- **What it's for:** Keeps one WebSocket connection to the backend's `/ws`,
+  turns each prediction into a `DashboardView`, renders Jose's out-of-band
+  fragments and pushes them to every browser on the frontend's `/ws`.
+  `DASHBOARD_DEBUG=1` switches the page to the simulated `/ws-test` feed
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/23) (replaces #19, merged into the wrong branch)>
+
+## Live header, gaps and placeholder panels (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request, extending the
+  Sprint 5 bridge and Jose's `live_updates.rs`
+- **What it's for:** Live updates used to swap only the predictions and
+  track map, so the lap, gaps, tyres and session stayed on the page-load
+  sample numbers during a race. Each update now also resends the lap,
+  tyres (our car's compound, age and stops), session (with the safety car
+  or other flag) and gaps panels. Before data arrives, and for the
+  recommendation panels that aren't wired yet, the page shows dashes and
+  "not live yet" instead of sample numbers. Touches `bridge.rs`,
+  `live_updates.rs`, `templates/header.rs`, `templates/panels.rs` and
+  `view.rs`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>
+
+## Snapshot capture buttons + ring buffer (Sprint 6)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The backend keeps the last 60 s (SNAPSHOT_RETAIN_S)
+  of timing updates, track status and predictions in memory
+  (`backend/src/snapshots.rs`). `POST /snapshots {"seconds": N}`
+  (`backend/src/api/snapshots.rs`) saves the last N seconds as one
+  `state_snapshots` row with `trigger_reason = 'capture'`, which keeps
+  captures apart from the periodic rows and is what the Sprint 9 data lake
+  export will select on. The dashboard's snapshot buttons post to the
+  frontend's `/snapshot` (`frontend/src/capture.rs`), which forwards to the
+  backend and re-renders the footer saying what was saved. Also touches
+  `main.rs`, `app.rs`, `db_writer/mod.rs`, `routes.rs`, `view.rs`,
+  `templates/snapshot.rs` and `dashboard.css`; adds `reqwest` (no TLS) to
+  the frontend
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>

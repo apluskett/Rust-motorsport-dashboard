@@ -192,6 +192,8 @@ body {
 }
 .snapshot:hover { border-color: var(--muted); }
 .snapshot[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+.snapshot-bar .status { grid-column: 1 / -1; color: var(--muted); }
+.snapshot-bar .status.failed { color: var(--accent); }
 
 /* Narrow screens: stack everything. */
 

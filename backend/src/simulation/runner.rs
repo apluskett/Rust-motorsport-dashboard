@@ -1,0 +1,558 @@
+//! Runs the Monte Carlo engine on the live race and publishes the result.
+//!
+//! Wakes whenever the live race changes, at most once per `min_interval`.
+//! Each run:
+//! 1. copies what it needs out of the live race (the lock is held only for
+//!    the copy, never for the simulation),
+//! 2. builds the grid (`grid.rs`) and simulates on a blocking thread, since
+//!    rayon would otherwise tie up the async runtime,
+//! 3. publishes one `PredictionRecord`: a JSON line appended to the
+//!    predictions file, a broadcast to every browser on `/ws`, and a row in
+//!    `prediction_runs` + `position_predictions`.
+//!
+//! A run that can't happen (no lap times yet, say) is logged and skipped;
+//! a failure in any one output never stops the others or the next run.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use sqlx::PgPool;
+use tokio::sync::watch;
+
+use super::grid::{GridDriver, build_grid};
+use super::monte_carlo::{DriverOutcome, SimConfig, SimResult, simulate};
+use crate::app::AppState;
+use crate::race_state::live::LiveRace;
+use crate::race_state::state::FlagState;
+
+const MODEL_VERSION: &str = "tyre-model-v1";
+
+#[derive(Debug, Clone)]
+pub struct RunnerSettings {
+    pub iterations: u32,
+    pub min_interval: Duration,
+    /// JSON lines file. `None` turns the file off.
+    pub output_path: Option<PathBuf>,
+    /// "Our car": the one the dashboard is built around.
+    pub focus_driver: Option<u32>,
+}
+
+impl RunnerSettings {
+    /// SIM_ITERATIONS (default 10000), SIM_MIN_INTERVAL_MS (2000),
+    /// PREDICTIONS_FILE (predictions.jsonl; empty turns it off),
+    /// FOCUS_DRIVER (a car number; unset = none).
+    pub fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok();
+        let output_path = match var("PREDICTIONS_FILE") {
+            Some(path) if path.is_empty() => None,
+            Some(path) => Some(PathBuf::from(path)),
+            None => Some(PathBuf::from("predictions.jsonl")),
+        };
+        Self {
+            iterations: var("SIM_ITERATIONS")
+                .and_then(|v| v.parse().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(10_000),
+            min_interval: Duration::from_millis(
+                var("SIM_MIN_INTERVAL_MS")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2_000),
+            ),
+            output_path,
+            focus_driver: var("FOCUS_DRIVER").and_then(|v| v.parse().ok()),
+        }
+    }
+}
+
+/// One car's row on the timing board, as the dashboard shows it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BoardRow {
+    pub driver_number: u32,
+    pub code: Option<String>,
+    pub position: Option<u32>,
+    pub lap_number: Option<u32>,
+    pub gap_to_leader_ms: Option<i64>,
+    /// To the car directly ahead; `None` for the leader or an unknown gap.
+    pub interval_ms: Option<i64>,
+    pub compound: Option<String>,
+    pub tyre_age_laps: Option<u32>,
+    pub pit_stops: u32,
+    pub in_pit: bool,
+    pub last_lap_time_ms: Option<i64>,
+    pub last_sector: Option<u32>,
+    pub last_sector_time_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Neighbour {
+    pub driver_number: u32,
+    /// Positive: how far that car is from ours, either direction.
+    pub gap_ms: Option<i64>,
+}
+
+/// The dashboard's view: our car, the cars either side, our odds.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Focus {
+    pub driver_number: u32,
+    pub position: Option<u32>,
+    pub ahead: Option<Neighbour>,
+    pub behind: Option<Neighbour>,
+    pub outcome: Option<DriverOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PredictionRecord {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub generated_at_ms: u64,
+    /// The live race version this run used.
+    pub state_version: u64,
+    pub session_id: Option<i64>,
+    pub event_name: Option<String>,
+    pub session_type: Option<String>,
+    /// Laps the leader has completed.
+    pub lap: u32,
+    pub total_laps: Option<u32>,
+    /// Whole-track flag state when the run started. Under a safety car the
+    /// engine still simulates racing laps; pace comes from green laps only.
+    pub track_status: FlagState,
+    pub laps_remaining: u32,
+    pub iterations: u32,
+    pub model_version: &'static str,
+    /// Time spent simulating, for the 2-second delivery objective.
+    pub sim_ms: f64,
+    pub board: Vec<BoardRow>,
+    /// Fallbacks the grid builder took (see grid.rs).
+    pub assumptions: Vec<String>,
+    /// Cars left out of the simulation (no position).
+    pub excluded: Vec<u32>,
+    /// Sorted by expected finishing position.
+    pub predictions: Vec<DriverOutcome>,
+    pub focus: Option<Focus>,
+}
+
+/// Everything a run needs, copied out from under the lock.
+#[derive(Debug, Clone)]
+pub struct RunInputs {
+    pub version: u64,
+    pub session_id: Option<i64>,
+    pub event_name: Option<String>,
+    pub session_type: Option<String>,
+    pub total_laps: Option<u32>,
+    pub leader_laps: u32,
+    pub track_status: FlagState,
+    pub drivers: Vec<GridDriver>,
+    pub board: Vec<BoardRow>,
+}
+
+impl RunInputs {
+    pub fn from_live(live: &LiveRace) -> Self {
+        let mut board: Vec<BoardRow> = live
+            .drivers
+            .iter()
+            .map(|(&n, d)| BoardRow {
+                driver_number: n,
+                code: live.code(n).map(str::to_owned),
+                position: d.position,
+                lap_number: d.lap_number,
+                gap_to_leader_ms: d.gap_to_leader_ms,
+                interval_ms: None,
+                compound: d.compound.clone(),
+                tyre_age_laps: d.tyre_age_laps,
+                pit_stops: d.pit_stops,
+                in_pit: d.pit_in,
+                last_lap_time_ms: d.last_lap_time_ms,
+                last_sector: d.last_sector,
+                last_sector_time_ms: d.last_sector_time_ms,
+            })
+            .collect();
+        // Running order, cars with no position last.
+        board.sort_by_key(|r| (r.position.is_none(), r.position, r.driver_number));
+        for i in 1..board.len() {
+            if let (Some(gap), Some(ahead)) =
+                (board[i].gap_to_leader_ms, board[i - 1].gap_to_leader_ms)
+            {
+                board[i].interval_ms = Some(gap - ahead);
+            }
+        }
+
+        let drivers = live
+            .drivers
+            .iter()
+            .map(|(&n, d)| GridDriver {
+                driver_number: n,
+                position: d.position,
+                lap_number: d.lap_number,
+                gap_to_leader_ms: d.gap_to_leader_ms,
+                compound: d.compound.clone(),
+                tyre_age_laps: d.tyre_age_laps,
+                recent_laps_ms: d.recent_laps_ms.iter().copied().collect(),
+                pit_stops: d.pit_stops,
+            })
+            .collect();
+
+        let meta = live.session.as_ref();
+        Self {
+            version: live.version,
+            session_id: live.session_id,
+            event_name: meta.map(|m| m.event_name.clone()),
+            session_type: meta.map(|m| m.session_type.clone()),
+            total_laps: meta.and_then(|m| m.total_laps),
+            leader_laps: live.leader_laps(),
+            track_status: live.flag(),
+            drivers,
+            board,
+        }
+    }
+}
+
+pub fn focus_view(board: &[BoardRow], result: &SimResult, driver: u32) -> Option<Focus> {
+    let at = board.iter().position(|r| r.driver_number == driver)?;
+    let ours = &board[at];
+    let neighbour = |other: &BoardRow| Neighbour {
+        driver_number: other.driver_number,
+        gap_ms: ours
+            .gap_to_leader_ms
+            .zip(other.gap_to_leader_ms)
+            .map(|(a, b)| (a - b).abs()),
+    };
+    let running = |r: &&BoardRow| r.position.is_some();
+    Some(Focus {
+        driver_number: driver,
+        position: ours.position,
+        ahead: at
+            .checked_sub(1)
+            .and_then(|i| board.get(i))
+            .filter(running)
+            .map(neighbour),
+        behind: board.get(at + 1).filter(running).map(neighbour),
+        outcome: result
+            .drivers
+            .iter()
+            .find(|o| o.driver_number == driver)
+            .cloned(),
+    })
+}
+
+/// One run, start to finish. Pure apart from the simulation's CPU time:
+/// takes copied inputs, returns the record or why there isn't one.
+pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<PredictionRecord, String> {
+    let plan = build_grid(&inputs.drivers, inputs.total_laps, inputs.leader_laps)
+        .map_err(|e| e.to_string())?;
+    let config = SimConfig {
+        laps_remaining: plan.laps_remaining,
+        iterations: settings.iterations,
+        // Same state in, same prediction out.
+        seed: inputs.version,
+        ..SimConfig::default()
+    };
+    let started = Instant::now();
+    let result = simulate(&plan.grid, &config).map_err(|e| e.to_string())?;
+    let sim_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let focus = settings
+        .focus_driver
+        .and_then(|n| focus_view(&inputs.board, &result, n));
+
+    Ok(PredictionRecord {
+        kind: "prediction",
+        generated_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        state_version: inputs.version,
+        session_id: inputs.session_id,
+        event_name: inputs.event_name,
+        session_type: inputs.session_type,
+        lap: inputs.leader_laps,
+        total_laps: inputs.total_laps,
+        track_status: inputs.track_status,
+        laps_remaining: plan.laps_remaining,
+        iterations: result.iterations,
+        model_version: MODEL_VERSION,
+        sim_ms,
+        board: inputs.board,
+        assumptions: plan.notes,
+        excluded: plan.excluded,
+        predictions: result.drivers,
+        focus,
+    })
+}
+
+pub async fn run(state: AppState, settings: RunnerSettings, mut trigger: watch::Receiver<u64>) {
+    println!(
+        "Simulation runner: {} iterations, at most every {:?}, file {:?}, focus {:?}",
+        settings.iterations, settings.min_interval, settings.output_path, settings.focus_driver
+    );
+    let settings = Arc::new(settings);
+    let mut last_skip: Option<String> = None;
+
+    while trigger.changed().await.is_ok() {
+        let _ = trigger.borrow_and_update();
+        let inputs = RunInputs::from_live(&*state.live.read().await);
+
+        let job_settings = Arc::clone(&settings);
+        let outcome = tokio::task::spawn_blocking(move || run_once(inputs, &job_settings)).await;
+        match outcome {
+            Ok(Ok(record)) => {
+                last_skip = None;
+                publish(&state, &settings, record).await;
+            }
+            Ok(Err(reason)) => {
+                // Log each new reason once, not on every update.
+                if last_skip.as_deref() != Some(reason.as_str()) {
+                    println!("Simulation skipped: {reason}");
+                    last_skip = Some(reason);
+                }
+            }
+            Err(join_error) => eprintln!("Simulation task failed: {join_error}"),
+        }
+
+        tokio::time::sleep(settings.min_interval).await;
+    }
+}
+
+async fn publish(state: &AppState, settings: &RunnerSettings, record: PredictionRecord) {
+    let json: Arc<str> = match serde_json::to_string(&record) {
+        Ok(json) => json.into(),
+        Err(error) => {
+            eprintln!("Failed to serialize prediction: {error}");
+            return;
+        }
+    };
+    println!(
+        "Prediction: lap {}/{} ({} left), {} cars, {:.0} ms, leader #{}",
+        record.lap,
+        record.total_laps.map_or("?".into(), |n| n.to_string()),
+        record.laps_remaining,
+        record.predictions.len(),
+        record.sim_ms,
+        record
+            .predictions
+            .first()
+            .map_or("?".into(), |d| d.driver_number.to_string()),
+    );
+
+    *state.latest_prediction.write().await = Some(Arc::clone(&json));
+    // An error here only means no browser is connected.
+    let _ = state.predictions.send(Arc::clone(&json));
+
+    if let Some(path) = settings.output_path.clone() {
+        let line = Arc::clone(&json);
+        let written = tokio::task::spawn_blocking(move || append_line(&path, &line)).await;
+        if let Ok(Err(error)) | Err(error) = written.map_err(std::io::Error::other) {
+            eprintln!("Failed to write prediction file: {error}");
+        }
+    }
+
+    if let Some(session_id) = record.session_id {
+        let pool = state.pool.clone();
+        tokio::spawn(async move {
+            if let Err(error) = persist(&pool, session_id, &record).await {
+                eprintln!("Failed to persist prediction run: {error}");
+            }
+        });
+    }
+}
+
+fn append_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{line}")
+}
+
+async fn persist(
+    pool: &PgPool,
+    session_id: i64,
+    record: &PredictionRecord,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let run_id: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO prediction_runs (session_id, lap_number, iterations, duration_ms, model_version)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id
+        "#,
+    )
+    .bind(session_id)
+    .bind(i16::try_from(record.lap).ok())
+    .bind(i32::try_from(record.iterations).unwrap_or(i32::MAX))
+    .bind(record.sim_ms.round() as i32)
+    .bind(record.model_version)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Only positions a driver can actually finish in; zeros are implied.
+    let mut numbers: Vec<i16> = Vec::new();
+    let mut positions: Vec<i16> = Vec::new();
+    let mut probabilities: Vec<f32> = Vec::new();
+    for outcome in &record.predictions {
+        let Ok(number) = i16::try_from(outcome.driver_number) else {
+            continue;
+        };
+        for (i, &p) in outcome.position_probs.iter().enumerate() {
+            if p > 0.0 && i < 40 {
+                numbers.push(number);
+                positions.push(i as i16 + 1);
+                probabilities.push(p as f32);
+            }
+        }
+    }
+    sqlx::query(
+        r#"
+        INSERT INTO position_predictions (run_id, driver_id, position, probability)
+        SELECT $1, d.id, p.position, LEAST(p.probability, 1.0)
+        FROM UNNEST($2::smallint[], $3::smallint[], $4::real[])
+            AS p(driver_number, position, probability)
+        JOIN drivers d ON d.session_id = $5 AND d.driver_number = p.driver_number
+        "#,
+    )
+    .bind(run_id)
+    .bind(&numbers)
+    .bind(&positions)
+    .bind(&probabilities)
+    .bind(session_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::race_state::state::{RaceState, SessionDriver, SessionStart};
+
+    fn live_race() -> LiveRace {
+        let mut live = LiveRace::default();
+        live.apply_session(
+            7,
+            &SessionStart {
+                season: 2025,
+                event_name: "São Paulo Grand Prix".into(),
+                session_type: "R".into(),
+                circuit: None,
+                started_at: None,
+                total_laps: Some(71),
+                source: "test".into(),
+                drivers: [4, 44, 81]
+                    .into_iter()
+                    .map(|n| SessionDriver {
+                        driver_number: n,
+                        code: Some(format!("C{n}")),
+                        full_name: None,
+                        team: None,
+                    })
+                    .collect(),
+            },
+        );
+        for (n, pos, gap, lap) in [
+            (4, 1, 0, 71_000),
+            (44, 2, 1_800, 71_300),
+            (81, 3, 4_200, 71_200),
+        ] {
+            live.apply_timing(&RaceState {
+                driver_number: n,
+                recorded_at: "2025-11-09T17:30:00.000Z".into(),
+                lap_number: Some(30),
+                position: Some(pos),
+                sector: Some(3),
+                sector_time_ms: Some(18_000),
+                lap_time_ms: Some(lap),
+                gap_to_leader_ms: Some(gap),
+                compound: Some("MEDIUM".into()),
+                tyre_age_laps: Some(12),
+                pit_in: false,
+                pit_out: false,
+            })
+            .unwrap();
+        }
+        live
+    }
+
+    fn settings(focus: Option<u32>) -> RunnerSettings {
+        RunnerSettings {
+            iterations: 500,
+            min_interval: Duration::ZERO,
+            output_path: None,
+            focus_driver: focus,
+        }
+    }
+
+    #[test]
+    fn a_run_produces_a_full_record() {
+        let record = run_once(RunInputs::from_live(&live_race()), &settings(Some(44))).unwrap();
+        assert_eq!(record.lap, 30);
+        assert_eq!(record.laps_remaining, 41);
+        assert_eq!(record.predictions.len(), 3);
+        for d in &record.predictions {
+            let total: f64 = d.position_probs.iter().sum();
+            assert!((total - 1.0).abs() < 1e-9);
+        }
+        assert_eq!(record.board[1].interval_ms, Some(1_800));
+        assert_eq!(record.board[2].interval_ms, Some(2_400));
+
+        let focus = record.focus.clone().unwrap();
+        assert_eq!(focus.position, Some(2));
+        assert_eq!(
+            focus.ahead,
+            Some(Neighbour {
+                driver_number: 4,
+                gap_ms: Some(1_800)
+            })
+        );
+        assert_eq!(
+            focus.behind,
+            Some(Neighbour {
+                driver_number: 81,
+                gap_ms: Some(2_400)
+            })
+        );
+        assert!(focus.outcome.is_some());
+
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["type"], "prediction");
+        assert_eq!(json["board"][0]["code"], "C4");
+    }
+
+    #[test]
+    fn same_state_gives_the_same_prediction() {
+        let a = run_once(RunInputs::from_live(&live_race()), &settings(None)).unwrap();
+        let b = run_once(RunInputs::from_live(&live_race()), &settings(None)).unwrap();
+        assert_eq!(a.predictions, b.predictions);
+    }
+
+    #[test]
+    fn no_total_laps_means_no_run() {
+        let mut live = live_race();
+        live.session.as_mut().unwrap().total_laps = None;
+        let err = run_once(RunInputs::from_live(&live), &settings(None)).unwrap_err();
+        assert!(err.contains("total laps"), "{err}");
+    }
+
+    #[test]
+    fn unknown_focus_driver_is_just_absent() {
+        let record = run_once(RunInputs::from_live(&live_race()), &settings(Some(99))).unwrap();
+        assert!(record.focus.is_none());
+    }
+
+    #[test]
+    fn prediction_file_gets_one_line_per_run() {
+        let dir = std::env::temp_dir().join(format!("msd-runner-test-{}", std::process::id()));
+        let path = dir.join("predictions.jsonl");
+        let _ = std::fs::remove_file(&path);
+        append_line(&path, r#"{"a":1}"#).unwrap();
+        append_line(&path, r#"{"a":2}"#).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "{\"a\":1}\n{\"a\":2}\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

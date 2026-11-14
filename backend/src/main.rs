@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod app;
 mod db_writer;
 mod race_state;
 mod simulation;
+mod snapshots;
 
+use crate::app::AppState;
+use crate::race_state::live::LiveError;
 use crate::race_state::state::{RaceMessage, RaceState, SessionStart, TrackStatus};
+use crate::snapshots::EntryKind;
 
 use axum::{
     Router,
@@ -14,7 +19,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use serde::Serialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -74,11 +79,12 @@ async fn health_handler() -> &'static str {
     "OK"
 }
 
-async fn ingest_handler(ws: WebSocketUpgrade, State(pool): State<PgPool>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, pool))
+async fn ingest_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
+async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    let pool: PgPool = state.pool.clone();
     let mut session_id: Option<i64> = None;
 
     println!("WebSocket client connected");
@@ -170,6 +176,35 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                                     continue;
                                 }
                             };
+
+                        // Update the live race before persisting, so a database
+                        // outage doesn't stop predictions.
+                        let applied = {
+                            let mut live = state.live.write().await;
+                            let result = live.apply_timing(&race_state);
+                            if result.is_ok() {
+                                state.sim_trigger.send_replace(live.version);
+                            }
+                            result
+                        };
+                        if let Err(LiveError::UnknownDriver(number)) = applied {
+                            eprintln!("Unknown driver {number} in timing_update seq {seq}");
+
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "unknown_driver_number"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+
+                        // Buffer for snapshot capture even if the database is down.
+                        state
+                            .snapshots
+                            .record(EntryKind::TimingUpdate, payload_json.clone());
 
                         let lap: i16 = race_state
                             .lap_number
@@ -352,6 +387,11 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                         }
 
                         session_id = Some(new_session_id);
+                        {
+                            let mut live = state.live.write().await;
+                            live.apply_session(new_session_id, &start);
+                            state.sim_trigger.send_replace(live.version);
+                        }
                         println!(
                             "Started session {} with {} drivers",
                             new_session_id,
@@ -373,11 +413,9 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                             continue;
                         }
 
-                        match serde_json::from_value::<TrackStatus>(message.payload) {
-                            Ok(status) => println!(
-                                "Track status: {:?} at {}",
-                                status.status, status.recorded_at
-                            ),
+                        let status_json = message.payload.clone();
+                        let status = match serde_json::from_value::<TrackStatus>(message.payload) {
+                            Ok(status) => status,
                             Err(error) => {
                                 eprintln!("Malformed track_status payload for seq {seq}: {error}");
                                 if !send_response(&mut socket, RaceResponse::nack(seq, "malformed"))
@@ -387,7 +425,33 @@ async fn handle_socket(mut socket: WebSocket, pool: PgPool) {
                                 }
                                 continue;
                             }
+                        };
+
+                        let applied = {
+                            let mut live = state.live.write().await;
+                            let result = live.apply_track_status(&status);
+                            if result.is_ok() {
+                                state.sim_trigger.send_replace(live.version);
+                            }
+                            result
+                        };
+                        if let Err(error) = applied {
+                            eprintln!("Track status rejected for seq {seq}: {error:?}");
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "failed_validation"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
                         }
+                        state.snapshots.record(EntryKind::TrackStatus, status_json);
+                        println!(
+                            "Track status: {:?} at {}",
+                            status.status, status.recorded_at
+                        );
                     }
 
                     "heartbeat" => {}
@@ -450,11 +514,24 @@ async fn main() {
 
     println!("Connected to PostgreSQL");
 
+    let (state, sim_rx) = AppState::new(pool);
+    // Subscribed before the runner starts, so no prediction is missed.
+    tokio::spawn(snapshots::record_predictions(
+        state.snapshots.clone(),
+        state.predictions.subscribe(),
+    ));
+    tokio::spawn(simulation::runner::run(
+        state.clone(),
+        simulation::runner::RunnerSettings::from_env(),
+        sim_rx,
+    ));
+
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
-        .with_state(pool);
+        .route("/snapshots", post(api::snapshots::capture_handler))
+        .with_state(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
 

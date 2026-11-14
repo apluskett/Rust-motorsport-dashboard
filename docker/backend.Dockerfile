@@ -55,13 +55,16 @@ RUN apt-get update \
 # Run as an unprivileged user. Nothing here needs root, and a container
 # that cannot write outside its own process is one less thing to worry
 # about during a race weekend.
-RUN useradd --system --create-home --shell /usr/sbin/nologin msd
+RUN useradd --system --create-home --shell /usr/sbin/nologin msd \
+    && mkdir -p /data && chown msd:msd /data
 
 COPY --from=builder /build/target/release/backend /usr/local/bin/backend
 
 USER msd
 
 ENV BIND_ADDR=0.0.0.0:3369
+# One JSON line per Monte Carlo run (see backend/src/simulation/runner.rs).
+ENV PREDICTIONS_FILE=/data/predictions.jsonl
 EXPOSE 3369
 
 CMD ["/usr/local/bin/backend"]

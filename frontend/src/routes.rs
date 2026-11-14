@@ -1,40 +1,50 @@
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 use maud::Markup;
 use tower_http::services::ServeDir;
 
+use crate::bridge::{self, Live};
+use crate::capture::{self, Capture};
 use crate::templates;
-use crate::view::DashboardView;
 
-// Render the dashboard with the appropriate WebSocket connection
+/// Browser-facing socket for live updates (real data via the bridge).
+const LIVE_WS: &str = "/ws";
+/// Simulated feed for checking the WebSocket path without a backend.
+const TEST_WS: &str = "/ws-test";
+
+/// `DASHBOARD_DEBUG=1` serves the simulated `/ws-test` feed and points the
+/// page at it, to check the WebSocket path works with no backend running.
+/// Otherwise the page shows real predictions from the backend, and never
+/// made-up numbers.
+fn debug_mode() -> bool {
+    std::env::var("DASHBOARD_DEBUG").is_ok_and(|v| v == "1")
+}
+
+// Render the dashboard; live panels fill in as updates arrive
 async fn dashboard() -> Markup {
-    let mut view = DashboardView::sample();
-
-    // Only enable the simulated feed in debug mode
-    let debug = std::env::var("DASHBOARD_DEBUG").is_ok_and(|value| value == "1");
-
-    if debug {
-        view.ws_url = Some("/ws-test".to_string());
-    } else {
-        // Use the real feed if configured; otherwise stay static
-        view.ws_url = std::env::var("DASHBOARD_WS_URL").ok();
-    }
-
-    templates::dashboard_page(&view)
+    let ws_url = if debug_mode() { TEST_WS } else { LIVE_WS };
+    templates::dashboard_page(&bridge::waiting_view(ws_url))
 }
 
 // Configure dashboard routes and static assets
-pub fn router() -> Router {
-    let debug = std::env::var("DASHBOARD_DEBUG").is_ok_and(|value| value == "1");
-
-    let mut app = Router::new().route("/", get(dashboard)).nest_service(
+pub fn router(live: Live, capture: Capture) -> Router {
+    let mut router = Router::new()
+        .route("/", get(dashboard))
+        .route(LIVE_WS, get(bridge::browser_ws));
+    if debug_mode() {
+        println!("DASHBOARD_DEBUG=1: serving the simulated feed at {TEST_WS}");
+        router = router.route(TEST_WS, get(crate::ws_test::ws_test_handler));
+    }
+    let snapshots = Router::new()
+        .route(
+            crate::templates::snapshot::CAPTURE_PATH,
+            post(capture::capture),
+        )
+        .with_state(capture);
+    router.with_state(live).merge(snapshots).nest_service(
         "/static",
         ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")),
-    );
-
-    // Never expose the simulated feed unless debug mode is enabled
-    if debug {
-        app = app.route("/ws-test", get(crate::ws_test::ws_test_handler));
-    }
-
-    app
+    )
 }

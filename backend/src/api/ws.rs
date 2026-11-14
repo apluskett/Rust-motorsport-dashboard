@@ -1,47 +1,73 @@
+//! Browser-facing WebSocket: pushes every prediction to every client.
+//!
+//! On connect a client gets a `hello`, then the latest prediction (so a
+//! dashboard opened mid-race isn't blank until the next run), then each new
+//! one as it is made. Messages are the JSON `PredictionRecord`s from
+//! `simulation/runner.rs`. Anything the client sends is ignored.
+
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
     response::Response,
 };
+use tokio::sync::broadcast::error::RecvError;
 
-pub async fn ws_handler(ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(handle_browser_socket)
+use crate::app::AppState;
+
+const HELLO: &str = r#"{"type":"hello","v":1}"#;
+
+pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_browser_socket(socket, state))
 }
 
-async fn handle_browser_socket(mut socket: WebSocket) {
+async fn send_text(socket: &mut WebSocket, text: &str) -> bool {
+    socket
+        .send(Message::Text(text.to_owned().into()))
+        .await
+        .is_ok()
+}
+
+async fn handle_browser_socket(mut socket: WebSocket, state: AppState) {
     println!("Browser client connected");
 
-    // Send the greeting first.
-    let greeting = Message::Text("hello from backend".into());
+    // Subscribe before reading the latest, so nothing made in between is missed.
+    let mut predictions = state.predictions.subscribe();
+    let latest = state.latest_prediction.read().await.clone();
 
-    if socket.send(greeting).await.is_err() {
+    if !send_text(&mut socket, HELLO).await {
         return; // Client disconnected during the handshake.
     }
+    if let Some(latest) = latest
+        && !send_text(&mut socket, &latest).await
+    {
+        return;
+    }
 
-    // Wait for messages from the browser.
-    while let Some(result) = socket.recv().await {
-        match result {
-            Ok(Message::Text(text)) => {
-                println!("Browser says: {}", text.as_str());
-
-                let reply = Message::Text(format!("echo: {}", text).into());
-
-                if socket.send(reply).await.is_err() {
+    loop {
+        tokio::select! {
+            prediction = predictions.recv() => match prediction {
+                Ok(json) => {
+                    if !send_text(&mut socket, &json).await {
+                        break;
+                    }
+                }
+                // A slow client skips predictions it was too slow for; the
+                // next one supersedes them anyway.
+                Err(RecvError::Lagged(skipped)) => {
+                    eprintln!("Browser client lagging; skipped {skipped} predictions");
+                }
+                Err(RecvError::Closed) => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Err(error)) => {
+                    eprintln!("WebSocket error: {error}");
                     break;
                 }
-            }
-
-            Ok(Message::Close(_)) => {
-                break; // Browser closed the connection.
-            }
-
-            Ok(_) => {
-                // Ignore ping, pong, and binary messages.
-            }
-
-            Err(error) => {
-                eprintln!("WebSocket error: {error}");
-                break;
-            }
+                Some(Ok(_)) => {} // Ignore text, binary, ping and pong.
+            },
         }
     }
 

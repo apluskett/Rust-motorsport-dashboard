@@ -6,7 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+mod bridge;
+mod capture;
 mod live_updates;
+mod replay;
 mod routes;
 mod templates;
 mod track;
@@ -36,7 +39,13 @@ async fn main() {
 
     println!("Frontend listening on http://{addr}");
 
-    axum::serve(listener, routes::router())
+    // Predictions from the backend, rendered to HTML for the browsers.
+    let backend_url =
+        std::env::var("BACKEND_WS_URL").unwrap_or_else(|_| "ws://localhost:3369/ws".to_string());
+    let live = bridge::Live::new();
+    bridge::spawn(backend_url, live.clone());
+
+    axum::serve(listener, routes::router(live, capture::Capture::from_env()))
         .await
         .expect("Axum server failed");
 }
@@ -97,12 +106,22 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_buttons_post_their_window() {
+        let page = render_sample();
+        let footer = &page[page.find("<footer").expect("footer rendered")..];
+        assert_eq!(footer.matches("hx-post=\"/snapshot\"").count(), 6);
+        assert!(footer.contains("name=\"seconds\" value=\"30\""));
+    }
+
+    #[test]
     fn only_the_selected_snapshot_is_pressed() {
         let page = render_sample();
         // Skip the inlined CSS, which also mentions aria-pressed.
         let footer = &page[page.find("<footer").expect("footer rendered")..];
         assert_eq!(footer.matches("aria-pressed=\"true\"").count(), 1);
-        assert!(footer.contains("value=\"15\" aria-pressed=\"true\""));
+        let pressed = footer.find("aria-pressed=\"true\"").unwrap();
+        let button_start = footer[..pressed].rfind("<button").unwrap();
+        assert!(footer[button_start..pressed].contains("value=\"15\""));
     }
 
     #[test]
