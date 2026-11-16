@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use chrono::DateTime;
 
-use super::state::{FlagState, RaceState, SessionStart, TrackStatus};
+use super::state::{CarPosition, CarPositions, FlagState, RaceState, SessionStart, TrackStatus};
 
 /// Clean laps kept per driver for estimating pace.
 const RECENT_LAPS: usize = 5;
@@ -54,6 +54,12 @@ pub struct DriverLive {
     pub last_sector: Option<u32>,
     pub last_sector_time_ms: Option<i64>,
     pub last_lap_time_ms: Option<i64>,
+    /// Latest time of each sector (S1, S2, S3), as the car completes them.
+    pub sectors_ms: [Option<i64>; 3],
+    /// Fastest time of each sector this session.
+    pub best_sectors_ms: [Option<i64>; 3],
+    /// Fastest lap this session.
+    pub best_lap_ms: Option<i64>,
     /// Recent laps with no pit entry or exit in them, and not run under a
     /// safety car, VSC or red flag, oldest first.
     pub recent_laps_ms: VecDeque<i64>,
@@ -61,6 +67,8 @@ pub struct DriverLive {
     pub neutralised_laps: u32,
     /// Times this car entered the pit lane this session.
     pub pit_stops: u32,
+    /// Out of the race (F1's Retired or Stopped).
+    pub retired: bool,
     pub recorded_at: String,
     /// The lap in progress included a pit entry or exit.
     lap_touched_pit: bool,
@@ -96,7 +104,16 @@ pub struct LiveRace {
     /// Flag changes this session as (epoch ms, state), in time order. Each
     /// state lasts until the next change; before the first, green.
     pub flags: Vec<(i64, FlagState)>,
+    /// Newest place on track of each car, from `car_positions`.
+    pub positions: BTreeMap<u32, CarPosition>,
+    /// Each car's recent places as (epoch ms, x, y), oldest first, covering
+    /// the last `TRAIL_MS`: the dashboard plays these back slightly behind
+    /// live so cars move on F1's real timeline.
+    pub trails: BTreeMap<u32, VecDeque<(i64, i64, i64)>>,
 }
+
+/// How much position history each car keeps for playback.
+pub const TRAIL_MS: i64 = 4_000;
 
 impl LiveRace {
     /// A `session_start` was stored as `session_id`.
@@ -107,6 +124,8 @@ impl LiveRace {
     pub fn apply_session(&mut self, session_id: i64, start: &SessionStart) {
         if self.session_id != Some(session_id) {
             self.drivers.clear();
+            self.positions.clear();
+            self.trails.clear();
             self.race_started = false;
             self.flags.clear();
         }
@@ -148,6 +167,38 @@ impl LiveRace {
         self.flags.insert(index, change);
         self.version += 1;
         Ok(())
+    }
+
+    /// Store car position samples. Cars not in the roster, and samples
+    /// with an unreadable timestamp, are skipped rather than an error: the
+    /// map just has nothing to draw for them. Positions don't change the
+    /// race (no version bump), so they never cause a new simulation run;
+    /// they only move dots on the map. Returns how many car places were
+    /// stored.
+    pub fn apply_positions(&mut self, update: &CarPositions) -> usize {
+        let mut stored = 0;
+        for sample in &update.samples {
+            let Some(at) = epoch_ms(&sample.recorded_at) else {
+                continue;
+            };
+            for car in &sample.cars {
+                if !self.roster.contains_key(&car.driver_number) {
+                    continue;
+                }
+                let trail = self.trails.entry(car.driver_number).or_default();
+                // Only move forward in time: a resent or late sample is old news.
+                if trail.back().is_some_and(|&(t, _, _)| t >= at) {
+                    continue;
+                }
+                trail.push_back((at, car.x, car.y));
+                while trail.front().is_some_and(|&(t, _, _)| t < at - TRAIL_MS) {
+                    trail.pop_front();
+                }
+                self.positions.insert(car.driver_number, *car);
+                stored += 1;
+            }
+        }
+        stored
     }
 
     /// The flag state now: the latest change, or green before any.
@@ -198,14 +249,23 @@ impl LiveRace {
         car.tyre_age_laps = update.tyre_age_laps;
         car.pit_in = update.pit_in;
         car.pit_out = update.pit_out;
+        car.retired = update.retired;
         car.recorded_at = update.recorded_at.clone();
 
         if let Some(sector) = update.sector {
             car.last_sector = Some(sector);
             car.last_sector_time_ms = update.sector_time_ms;
+            if let (Some(i), Some(ms)) = (
+                (sector as usize).checked_sub(1).filter(|&i| i < 3),
+                update.sector_time_ms,
+            ) {
+                car.sectors_ms[i] = Some(ms);
+                car.best_sectors_ms[i] = Some(car.best_sectors_ms[i].map_or(ms, |b| b.min(ms)));
+            }
         }
         if let Some(lap_ms) = update.lap_time_ms {
             car.last_lap_time_ms = Some(lap_ms);
+            car.best_lap_ms = Some(car.best_lap_ms.map_or(lap_ms, |b| b.min(lap_ms)));
             // In- and out-laps are tens of seconds slow; they would wreck
             // the pace estimate.
             if lap_neutralised {
@@ -284,6 +344,7 @@ mod tests {
             tyre_age_laps: Some(10),
             pit_in: false,
             pit_out: false,
+            retired: false,
         }
     }
 
@@ -538,6 +599,104 @@ mod tests {
         race.apply_session(2, &start(Some(71)));
         assert!(race.flags.is_empty());
         assert_eq!(race.flag(), FlagState::Green);
+    }
+
+    use super::super::state::PositionSample;
+
+    fn sample(at: &str, cars: &[(u32, i64)]) -> PositionSample {
+        PositionSample {
+            recorded_at: at.into(),
+            cars: cars
+                .iter()
+                .map(|&(n, x)| CarPosition {
+                    driver_number: n,
+                    x,
+                    y: -x,
+                    on_track: true,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn positions_are_stored_for_known_cars_without_a_new_version() {
+        let mut race = race();
+        let before = race.version;
+        let stored = race.apply_positions(&CarPositions {
+            samples: vec![
+                sample("2025-11-09T17:20:00.900Z", &[(44, 5), (99, 0)]),
+                sample("2025-11-09T17:20:01.150Z", &[(44, 10)]),
+            ],
+        });
+        assert_eq!(stored, 2);
+        assert_eq!(race.positions[&44].x, 10);
+        assert!(!race.positions.contains_key(&99));
+        assert_eq!(race.version, before);
+        let trail: Vec<i64> = race.trails[&44].iter().map(|&(_, x, _)| x).collect();
+        assert_eq!(trail, [5, 10]);
+
+        race.apply_session(8, &start(Some(71)));
+        assert!(race.positions.is_empty() && race.trails.is_empty());
+    }
+
+    #[test]
+    fn trails_keep_only_recent_new_samples() {
+        let mut race = race();
+        for (at, x) in [
+            ("2025-11-09T17:20:00.000Z", 1),
+            ("2025-11-09T17:20:02.000Z", 2),
+            ("2025-11-09T17:20:01.000Z", 99), // late: older than the newest
+            ("2025-11-09T17:20:05.000Z", 3),
+            ("bad", 4),
+        ] {
+            race.apply_positions(&CarPositions {
+                samples: vec![sample(at, &[(44, x)])],
+            });
+        }
+        let trail: Vec<i64> = race.trails[&44].iter().map(|&(_, x, _)| x).collect();
+        // 17:20:00 is more than TRAIL_MS before 17:20:05.
+        assert_eq!(trail, [2, 3]);
+        assert_eq!(race.positions[&44].x, 3);
+    }
+
+    #[test]
+    fn sector_and_lap_bests_are_kept() {
+        let mut race = race();
+        for (sector, ms, lap) in [
+            (1, 28_000, None),
+            (2, 30_000, None),
+            (3, 18_000, Some(76_000)),
+            (1, 27_500, None),
+            (2, 30_400, None),
+            (3, 17_900, Some(75_800)),
+            (1, 29_000, None),
+        ] {
+            race.apply_timing(&RaceState {
+                sector: Some(sector),
+                sector_time_ms: Some(ms),
+                lap_time_ms: lap,
+                ..update(44)
+            })
+            .unwrap();
+        }
+        let car = &race.drivers[&44];
+        assert_eq!(car.sectors_ms, [Some(29_000), Some(30_400), Some(17_900)]);
+        assert_eq!(
+            car.best_sectors_ms,
+            [Some(27_500), Some(30_000), Some(17_900)]
+        );
+        assert_eq!(car.best_lap_ms, Some(75_800));
+    }
+
+    #[test]
+    fn a_retired_car_is_marked() {
+        let mut race = race();
+        race.apply_timing(&RaceState {
+            retired: true,
+            ..update(44)
+        })
+        .unwrap();
+        assert!(race.drivers[&44].retired);
     }
 
     #[test]

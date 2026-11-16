@@ -5,6 +5,8 @@
 //! (hard-coded numbers matching the mockup); Sprint 5 builds it from the
 //! backend's race state and Monte Carlo output instead.
 
+use serde::Serialize;
+
 use crate::track::{self, TrackOutline};
 
 /// Snapshot buttons, in seconds. The backend keeps the last 60 s
@@ -22,6 +24,10 @@ pub struct DashboardView {
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
+    /// Every car in running order, retired cars last.
+    pub tower: Vec<TowerRow>,
+    /// Our car's sector times. `None` without a focus car or timing.
+    pub sectors: Option<SectorTimes>,
     /// Circuit drawn in the track map.
     pub track: &'static TrackOutline,
     pub cars_on_track: Vec<TrackCar>,
@@ -46,16 +52,90 @@ pub struct Gap {
     pub seconds: f64,
 }
 
-/// A car's dot on the track map.
-pub struct TrackCar {
+/// One line of the timing tower.
+pub struct TowerRow {
+    /// `None` shows a dash (no classified place yet).
+    pub position: Option<u32>,
     pub label: String,
-    /// How far round the lap the car is, 0.0–1.0 from the start/finish
-    /// line. Until the live position feed is wired, this is all we know.
-    pub progress: f64,
+    /// To the leader: "Leader", "+1.842", "+1 LAP", or "—".
+    pub gap: String,
+    /// To the car directly ahead, same style.
+    pub interval: String,
+    /// Compound initial and age, e.g. "M 12".
+    pub tyre: Option<String>,
+    /// Our car and its rivals, coloured as on the map.
     pub role: CarRole,
+    /// "PIT" in the pit lane, "OUT" once retired.
+    pub status: Option<&'static str>,
 }
 
-#[derive(Clone, Copy)]
+/// Our car's sectors and lap: latest time and personal best of each.
+pub struct SectorTimes {
+    pub car: String,
+    /// S1, S2, S3, then the lap.
+    pub cells: Vec<SectorCell>,
+}
+
+pub struct SectorCell {
+    pub name: &'static str,
+    /// Milliseconds.
+    pub last: Option<i64>,
+    pub best: Option<i64>,
+    /// Broadcast colours: `Purple` fastest of anyone this session,
+    /// `Green` our own best.
+    pub last_mark: TimeMark,
+    pub best_mark: TimeMark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeMark {
+    None,
+    Green,
+    Purple,
+}
+
+/// A car's dot on the track map.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TrackCar {
+    /// Car number: how the browser keeps each dot across updates, so it
+    /// can glide from one place to the next.
+    pub number: u32,
+    pub label: String,
+    /// Where to draw it, on the track outline's axes (SVG units).
+    pub x: f64,
+    pub y: f64,
+    pub role: CarRole,
+    /// Recent live places as [epoch ms, x, y] on the same axes, oldest
+    /// first. The page plays these back slightly behind live for smooth
+    /// movement. Empty for a car placed by gap.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<[f64; 3]>,
+}
+
+impl TrackCar {
+    /// A car placed by how far round the lap it is (0.0–1.0 from the
+    /// start/finish line): used when there's no live position for it.
+    pub fn at_progress(
+        track: &TrackOutline,
+        number: u32,
+        label: &str,
+        progress: f64,
+        role: CarRole,
+    ) -> Self {
+        let [x, y] = track.point_at(progress);
+        Self {
+            number,
+            label: label.to_owned(),
+            x,
+            y,
+            role,
+            trail: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CarRole {
     /// Our car.
     Own,
@@ -108,49 +188,58 @@ impl DashboardView {
                 position: 6,
                 seconds: -2.115,
             }),
+            tower: [
+                (1, "VER", "Leader", "—", "M 18", CarRole::Other),
+                (2, "NOR", "+2.104", "+2.104", "M 16", CarRole::Other),
+                (3, "LEC", "+5.880", "+3.776", "H 4", CarRole::Ahead),
+                (4, "HAM", "+7.722", "+1.842", "S 14", CarRole::Own),
+                (5, "RUS", "+9.837", "+2.115", "M 15", CarRole::Behind),
+            ]
+            .into_iter()
+            .map(|(p, label, gap, interval, tyre, role)| TowerRow {
+                position: Some(p),
+                label: label.into(),
+                gap: gap.into(),
+                interval: interval.into(),
+                tyre: Some(tyre.into()),
+                role,
+                status: None,
+            })
+            .collect(),
+            sectors: Some(SectorTimes {
+                car: "HAM".into(),
+                cells: [
+                    ("S1", 28_431, 28_102, TimeMark::None),
+                    ("S2", 30_215, 30_215, TimeMark::Green),
+                    ("S3", 17_904, 17_811, TimeMark::None),
+                    ("Lap", 76_550, 76_210, TimeMark::None),
+                ]
+                .into_iter()
+                .map(|(name, last, best, last_mark)| SectorCell {
+                    name,
+                    last: Some(last),
+                    best: Some(best),
+                    last_mark,
+                    best_mark: TimeMark::None,
+                })
+                .collect(),
+            }),
             track: track::interlagos(),
-            cars_on_track: vec![
-                TrackCar {
-                    label: "P1".into(),
-                    progress: 0.71,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P2".into(),
-                    progress: 0.64,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P3".into(),
-                    progress: 0.55,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P4".into(),
-                    progress: 0.47,
-                    role: CarRole::Ahead,
-                },
-                TrackCar {
-                    label: "P5".into(),
-                    progress: 0.445,
-                    role: CarRole::Own,
-                },
-                TrackCar {
-                    label: "P6".into(),
-                    progress: 0.415,
-                    role: CarRole::Behind,
-                },
-                TrackCar {
-                    label: "P7".into(),
-                    progress: 0.33,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P8".into(),
-                    progress: 0.26,
-                    role: CarRole::Other,
-                },
-            ],
+            cars_on_track: [
+                (1, "P1", 0.71, CarRole::Other),
+                (2, "P2", 0.64, CarRole::Other),
+                (3, "P3", 0.55, CarRole::Other),
+                (4, "P4", 0.47, CarRole::Ahead),
+                (5, "P5", 0.445, CarRole::Own),
+                (6, "P6", 0.415, CarRole::Behind),
+                (7, "P7", 0.33, CarRole::Other),
+                (8, "P8", 0.26, CarRole::Other),
+            ]
+            .into_iter()
+            .map(|(n, label, progress, role)| {
+                TrackCar::at_progress(track::interlagos(), n, label, progress, role)
+            })
+            .collect(),
             offensive: Recommendation {
                 text: "Undercut window open — car ahead (P4) pace dropping 0.3s/lap. \
                        Pit within 2 laps for high overtake probability."

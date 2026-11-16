@@ -20,8 +20,11 @@ pub mod ids {
     pub const LAP: &str = "lap";
     pub const TYRE_DEG: &str = "tyre-deg";
     pub const SESSION: &str = "session";
-    pub const GAPS: &str = "gaps";
+    pub const TOWER: &str = "timing-tower";
     pub const TRACK_MAP: &str = "track-map";
+    /// Hidden element each live update replaces with the cars' new
+    /// places; the page's script glides the dots there.
+    pub const CAR_FEED: &str = "car-feed";
     pub const SECTOR_TIMES: &str = "sector-times";
     pub const RECS_OFFENSIVE: &str = "recs-offensive";
     pub const RECS_DEFENSIVE: &str = "recs-defensive";

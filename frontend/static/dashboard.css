@@ -106,13 +106,33 @@ body {
 
 .body {
   display: grid;
-  grid-template-columns: 80px 1fr minmax(240px, 22%);
+  grid-template-columns: minmax(230px, 17%) 1fr minmax(240px, 22%);
   grid-template-rows: minmax(0, 1fr);
   gap: var(--gap);
   min-height: 0;
 }
 
-.gaps { text-align: center; display: flex; flex-direction: column; gap: 18px; }
+/* Timing tower: our gaps on top, then every car in running order. */
+.tower { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+.tower-gaps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; text-align: center;
+  padding-bottom: 10px; border-bottom: 1px solid var(--panel-border); }
+.tower-table, .sector-table { width: 100%; border-collapse: collapse;
+  font-variant-numeric: tabular-nums; font-size: 12px; }
+.tower-table th, .sector-table th { color: var(--muted); font-weight: 400; text-align: left;
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 4px 4px; }
+.tower-table td { padding: 3px 4px; border-top: 1px solid var(--panel-border); white-space: nowrap; }
+.tower-table .num, .sector-table .num { text-align: right; }
+.tower-table .pos { color: var(--muted); width: 2ch; }
+.tower-table .code { font-weight: 600; }
+.tower-table .tyre { color: var(--muted); }
+.tower-row { box-shadow: inset 3px 0 0 transparent; }
+.tower-row.car-own { box-shadow: inset 3px 0 0 var(--accent); background: rgba(166, 25, 46, 0.18); }
+.tower-row.car-ahead { box-shadow: inset 3px 0 0 var(--offensive); }
+.tower-row.car-behind { box-shadow: inset 3px 0 0 var(--defensive); }
+.tower-row[data-status="OUT"] { opacity: 0.45; }
+.tower-row .status { color: var(--muted); font-size: 10px; letter-spacing: 0.08em; }
+.tower-row[data-status="PIT"] .status { color: var(--offensive); }
+
 .gap-value { font-weight: 600; font-variant-numeric: tabular-nums; }
 .gap-value.ahead { color: var(--offensive); }
 .gap-value.behind { color: var(--defensive); }
@@ -135,6 +155,7 @@ body {
 }
 .start-finish { fill: var(--text); }
 .corner { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
+#map-delay:not(:empty)::before { content: " · "; }
 .car circle { stroke: var(--panel); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .car text { fill: var(--text); font-weight: 600; }
 .car-own circle { fill: var(--accent); }
@@ -145,6 +166,10 @@ body {
 
 .sector-times { display: flex; flex-direction: column; }
 .sector-times .placeholder { margin: auto; }
+.sector-table { font-size: 15px; margin: auto 0; }
+.sector-table td, .sector-table tbody th { padding: 6px 4px; border-top: 1px solid var(--panel-border); }
+.sector-table .pb { color: #3fd07a; }   /* personal best: broadcast green */
+.sector-table .sb { color: #b46cff; }   /* session best: broadcast purple */
 
 .recs { grid-column: 1 / -1; }
 .recs h2 { padding-bottom: 10px; border-bottom: 1px solid var(--panel-border); }
@@ -202,7 +227,7 @@ body {
   .top-bar { grid-template-columns: 1fr 1fr; }
   .body { grid-template-columns: 1fr; }
   .centre { grid-template-columns: 1fr; grid-template-rows: none; }
-  .gaps { flex-direction: row; justify-content: space-around; }
+  .tower { max-height: 60vh; }
   .snapshot-bar { grid-template-columns: repeat(3, 1fr); }
   .snapshot-bar .label { grid-column: 1 / -1; }
 }

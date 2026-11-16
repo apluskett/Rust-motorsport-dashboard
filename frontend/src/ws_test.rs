@@ -13,6 +13,10 @@ pub async fn ws_test_handler(ws: WebSocketUpgrade) -> Response {
 async fn send_test_updates(mut socket: WebSocket) {
     let mut view = crate::view::DashboardView::sample();
     let mut step = 0u32;
+    // How far round the lap each sample car is, spread like the sample.
+    let mut progress: Vec<f64> = (0..view.cars_on_track.len())
+        .map(|i| 0.71 - i as f64 * 0.06)
+        .collect();
 
     loop {
         // Simulate changing finishing probabilities for Car 27
@@ -23,8 +27,9 @@ async fn send_test_updates(mut socket: WebSocket) {
         view.predictions[2].probability_pct = 20.0 - change; // P5
         view.predictions[3].probability_pct = 10.0 + change; // P6
         // Move each car forward around the circuit
-        for car in &mut view.cars_on_track {
-            car.progress = (car.progress + 0.02) % 1.0;
+        for (car, progress) in view.cars_on_track.iter_mut().zip(&mut progress) {
+            *progress = (*progress + 0.02) % 1.0;
+            [car.x, car.y] = view.track.point_at(*progress);
         }
 
         // Generate both updated HTML panels

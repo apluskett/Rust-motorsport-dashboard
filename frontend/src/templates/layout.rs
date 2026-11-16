@@ -109,6 +109,292 @@ const WS_RESUME_JS: &str = r#"
 })();
 "#;
 
+/// Moves the track map's car dots smoothly between live updates.
+///
+/// Each update replaces the hidden `#car-feed` element with the cars'
+/// places (JSON, SVG units). This script keeps one dot per car number.
+///
+/// Cars with a live position come with a short trail of timestamped
+/// samples. Those are played back on F1's own timeline a steady delay
+/// behind live, interpolating between real samples. "Live" is estimated
+/// from the least-delayed recent arrivals (data can arrive late, never
+/// early) and the replay speed from several seconds of them; the playback
+/// clock is steered gently toward the delay, so it neither drifts behind
+/// nor runs into the newest data. A 10x replay plays at 10x.
+///
+/// The delay is `data-delay` ms (MAP_DELAY_MS, default 1000), or longer
+/// when the data needs it: if samples have been arriving up to 1.4 s old
+/// (they come in batches, a little late), a 1 s delay would leave cars
+/// waiting for data, so the delay holds at the stalest arrival of the last
+/// 20 s plus a margin. The map's header shows the delay in use.
+///
+/// Startup: updates that land together (the backlog a new page is sent
+/// on load) count as one arrival, and cars wait in place until
+/// the replay speed is known (two arrivals at least `READY_GAP_MS` apart).
+/// Playback then starts from exactly where they're shown and eases back to
+/// the delay by running slower for a moment, so nothing jumps. Corrections
+/// only ever speed the clock up or slow it down, within limits; it never
+/// runs backwards.
+///
+/// Cars placed by gap (no position feed) glide to each new place over
+/// about the time since the last update. Cars missing from an update
+/// (retired, off track) are removed; new ones appear where they first are.
+const CAR_MAP_JS: &str = r#"
+(function () {
+    const SVG = "http://www.w3.org/2000/svg";
+    const cars = new Map(); // car number -> dot state
+    let lastFeed = null;
+    let lastUpdate = 0;
+
+    // Playback clock, in F1 epoch ms.
+    let playhead = null;
+    let rate = 1; // F1 ms per wall ms (replay speed)
+    let newest = null; // newest sample time received
+    let arrivals = []; // [wall ms, newest F1 ms] for the last few seconds
+    let delay = 1000; // wall ms behind live, in use
+    let needed = []; // [wall ms, how stale the data got before it] per arrival
+    let lastFrame = null;
+    const WINDOW_MS = 8000; // arrivals used for live and speed estimates
+    const NEEDED_MS = 20000; // how long a stale arrival keeps the delay up
+    const MARGIN_MS = 100;
+    const STEER_MS = 1500; // how quickly the clock corrects toward its target
+    const BURST_MS = 150; // arrivals closer than this are one arrival
+    const READY_GAP_MS = 700; // spacing that tells us the replay speed
+    let ready = false; // replay speed known; playback running
+    let waitingAt = null; // F1 time of the places cars wait at before that
+
+    function showDelay() {
+        const label = document.getElementById("map-delay");
+        if (label) label.textContent = `${(delay / 1000).toFixed(1)} s behind live`;
+    }
+
+    // Where live is now, in F1 ms: the least-delayed recent arrival,
+    // carried forward at the replay speed.
+    function liveEdge(now) {
+        let edge = -Infinity;
+        for (const [wall, t] of arrivals) edge = Math.max(edge, t + (now - wall) * rate);
+        return edge;
+    }
+
+    function addDot(group, number) {
+        const r = Number(group.dataset.r);
+        const dot = document.createElementNS(SVG, "g");
+        dot.dataset.car = number;
+        const circle = document.createElementNS(SVG, "circle");
+        circle.setAttribute("r", r);
+        const label = document.createElementNS(SVG, "text");
+        label.setAttribute("x", r * 1.4);
+        label.setAttribute("y", -r * 1.4);
+        label.setAttribute("font-size", group.dataset.font);
+        dot.append(circle, label);
+        group.appendChild(dot);
+        return dot;
+    }
+
+    function delayMs(group) {
+        return Number(group.dataset.delay) || 1000;
+    }
+
+    function apply(list) {
+        const group = document.getElementById("cars");
+        if (!group) return;
+        const now = performance.now();
+        const sinceLast = now - lastUpdate;
+        const glide = Math.min(Math.max(sinceLast, 100), 1000);
+        lastUpdate = now;
+        const jump = Number(group.dataset.span) / 3;
+        const seen = new Set();
+
+        // Update the clock's view of the data.
+        let latest = null;
+        for (const car of list) {
+            const trail = car.trail || [];
+            if (trail.length) {
+                const t = trail[trail.length - 1][0];
+                if (latest === null || t > latest) latest = t;
+            }
+        }
+        if (latest !== null && newest !== null && latest < newest - WINDOW_MS * rate) {
+            // Data from well before what we've shown: a replay restarted.
+            arrivals = [];
+            needed = [];
+            newest = null;
+            playhead = null;
+            ready = false;
+            waitingAt = null;
+        }
+        if (latest !== null && (newest === null || latest > newest)) {
+            const prev = arrivals[arrivals.length - 1];
+            if (prev && now - prev[0] > WINDOW_MS) {
+                // A long silence (paused feed): measure everything afresh.
+                arrivals = [];
+                needed = [];
+                ready = false;
+            }
+            const last = arrivals[arrivals.length - 1];
+            if (last && now - last[0] < BURST_MS) {
+                // Part of a burst (e.g. the page-load backlog): same arrival.
+                last[0] = now;
+                last[1] = latest;
+            } else {
+                // Just before this arrival, the newest data was this stale:
+                // the delay must cover it or cars would have waited.
+                if (ready) needed.push([now, (liveEdge(now) - newest) / rate]);
+                arrivals.push([now, latest]);
+            }
+            newest = latest;
+            while (arrivals.length > 2 && now - arrivals[0][0] > WINDOW_MS) arrivals.shift();
+            while (needed.length && now - needed[0][0] > NEEDED_MS) needed.shift();
+
+            const [w0, t0] = arrivals[0];
+            if (now - w0 >= READY_GAP_MS) {
+                rate = Math.min(Math.max((latest - t0) / (now - w0), 0.2), 60);
+                const stalest = needed.reduce((m, [, ms]) => Math.max(m, ms), 0);
+                delay = Math.max(delayMs(group), stalest + MARGIN_MS);
+                if (!ready) {
+                    // Start playback once, now that the speed is known. The
+                    // gap between these first arrivals is the best early
+                    // guess of how stale data gets, so start with a delay
+                    // that covers it rather than creeping up to it.
+                    const gap = (now - w0) / Math.max(arrivals.length - 1, 1);
+                    needed.push([now, gap]);
+                    delay = Math.max(delay, gap + MARGIN_MS);
+                    ready = true;
+                    // From where cars are shown now (their newest place
+                    // before this arrival); steering eases back to `delay`.
+                    playhead = waitingAt ?? latest;
+                }
+                showDelay();
+            }
+        }
+
+        for (const car of list) {
+            seen.add(car.number);
+            let dot = cars.get(car.number);
+            if (!dot) {
+                const el = group.querySelector(`[data-car="${car.number}"]`)
+                    || addDot(group, car.number);
+                dot = { el, x: car.x, y: car.y, samples: [] };
+                cars.set(car.number, dot);
+            }
+            const trail = car.trail || [];
+            if (trail.length) {
+                const last = dot.samples.length
+                    ? dot.samples[dot.samples.length - 1][0] : -Infinity;
+                for (const s of trail) if (s[0] > last) dot.samples.push(s);
+                // Keep what playback may still need.
+                const keepFrom = (playhead ?? newest) - 2000 * rate;
+                while (dot.samples.length > 2 && dot.samples[1][0] < keepFrom) {
+                    dot.samples.shift();
+                }
+                if (!ready) {
+                    // Not playing yet: wait in one place, the newest known
+                    // when waiting began (after any page-load burst).
+                    if (waitingAt === null || sinceLast < BURST_MS) {
+                        waitingAt = trail[trail.length - 1][0];
+                    }
+                    [dot.x, dot.y] = at(trail, waitingAt);
+                }
+            } else {
+                // Placed by gap: glide to the new place.
+                dot.samples = [];
+                const far = Math.hypot(car.x - dot.x, car.y - dot.y) > jump;
+                dot.fromX = far ? car.x : dot.x;
+                dot.fromY = far ? car.y : dot.y;
+                dot.toX = car.x;
+                dot.toY = car.y;
+                dot.start = now;
+                dot.duration = glide;
+            }
+            dot.el.setAttribute("class", "car car-" + car.role);
+            dot.el.querySelector("text").textContent = car.label;
+        }
+
+        for (const [number, dot] of cars) {
+            if (!seen.has(number)) {
+                dot.el.remove();
+                cars.delete(number);
+            }
+        }
+        // Dots drawn with the page that this update doesn't include.
+        group.querySelectorAll("g.car").forEach((el) => {
+            if (!seen.has(Number(el.dataset.car))) el.remove();
+        });
+    }
+
+    // A car's place at time t, between the samples either side of it.
+    function at(samples, t) {
+        if (t <= samples[0][0]) return [samples[0][1], samples[0][2]];
+        for (let i = 1; i < samples.length; i++) {
+            const [t1, x1, y1] = samples[i];
+            if (t <= t1) {
+                const [t0, x0, y0] = samples[i - 1];
+                const k = t1 > t0 ? (t - t0) / (t1 - t0) : 1;
+                return [x0 + (x1 - x0) * k, y0 + (y1 - y0) * k];
+            }
+        }
+        const last = samples[samples.length - 1];
+        return [last[1], last[2]];
+    }
+
+    function frame(now) {
+        if (ready && lastFrame !== null) {
+            const dt = Math.min(now - lastFrame, 250);
+            // Steer toward exactly `delay` behind live by running between
+            // half and one and a half times the replay speed; never
+            // backwards. Only a clock far behind (e.g. after the tab was
+            // hidden) jumps forward.
+            const error = liveEdge(now) - delay * rate - playhead;
+            if (error > 4 * delay * rate) {
+                playhead += error;
+            } else {
+                const pace = 1 + Math.min(Math.max(error / (STEER_MS * rate), -0.5), 0.5);
+                playhead += dt * rate * pace;
+            }
+            // Never run ahead of the data: wait for it instead.
+            if (playhead > newest) playhead = newest;
+        }
+        lastFrame = now;
+
+        for (const dot of cars.values()) {
+            if (dot.samples.length && ready) {
+                [dot.x, dot.y] = at(dot.samples, playhead);
+            } else if (dot.duration) {
+                const t = Math.min((now - dot.start) / dot.duration, 1);
+                dot.x = dot.fromX + (dot.toX - dot.fromX) * t;
+                dot.y = dot.fromY + (dot.toY - dot.fromY) * t;
+            }
+            dot.el.setAttribute(
+                "transform",
+                `translate(${dot.x.toFixed(0)} ${dot.y.toFixed(0)})`
+            );
+        }
+        requestAnimationFrame(frame);
+    }
+
+    // Each live update swaps in a new #car-feed element.
+    function read() {
+        const feed = document.getElementById("car-feed");
+        if (!feed || feed === lastFeed) return;
+        lastFeed = feed;
+        try {
+            apply(JSON.parse(feed.dataset.cars || "[]"));
+        } catch (error) {
+            console.warn("Car feed unreadable", error);
+        }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+        read();
+        new MutationObserver(read).observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+        requestAnimationFrame(frame);
+    });
+})();
+"#;
+
 /// The full dashboard page.
 pub fn dashboard_page(view: &DashboardView) -> Markup {
     html! {
@@ -123,16 +409,17 @@ pub fn dashboard_page(view: &DashboardView) -> Markup {
                 script src=(HTMX_WS_JS) {}
                 // Sprint 6: Enable WebSocket reconnection and backlog replay.
                 script { (PreEscaped(WS_RESUME_JS)) }
+                script { (PreEscaped(CAR_MAP_JS)) }
             }
             // With no ws_url the page is static and makes no connection.
             body hx-ext="ws" ws-connect=[view.ws_url.as_deref()] {
                 div.dashboard {
                     (header::header(view))
                     main.body {
-                        (panels::gaps(view))
+                        (panels::timing_tower(view))
                         div.centre {
                             (panels::track_map(view))
-                            (panels::sector_times())
+                            (panels::sector_times(view))
                             (panels::offensive_recs(&view.offensive))
                             (panels::defensive_recs(&view.defensive))
                         }

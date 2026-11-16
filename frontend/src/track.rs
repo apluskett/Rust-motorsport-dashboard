@@ -3,8 +3,8 @@
 //! Outlines are generated offline by `scripts/build_track_outline.py`
 //! from FastF1 data and committed under `static/tracks/`. Coordinates are
 //! in F1's position-feed system (decimetres, already rotated and y-flipped
-//! for SVG), so live `Position.z` samples can be drawn on the same axes
-//! once that feed is wired up.
+//! for SVG). Live `Position.z` samples arrive unrotated; `feed_point`
+//! applies the same rotation and flip so cars land on the outline.
 
 use std::sync::LazyLock;
 
@@ -21,6 +21,9 @@ pub struct Corner {
 #[derive(Debug, Deserialize)]
 struct OutlineFile {
     circuit: String,
+    /// The rotation build_track_outline.py applied to the outline.
+    #[serde(default)]
+    rotation_deg: f64,
     points: Vec<[f64; 2]>,
     corners: Vec<Corner>,
 }
@@ -32,6 +35,8 @@ pub struct TrackOutline {
     /// direction of travel.
     pub points: Vec<[f64; 2]>,
     pub corners: Vec<Corner>,
+    /// Degrees the outline was rotated from F1's raw coordinates.
+    pub rotation_deg: f64,
     /// `cumulative[i]` is the distance from the line to `points[i]`. One
     /// extra entry at the end is the full lap length, including the
     /// closing segment back to the line.
@@ -86,6 +91,7 @@ impl TrackOutline {
             circuit: file.circuit,
             points: file.points,
             corners: file.corners,
+            rotation_deg: file.rotation_deg,
             cumulative,
         })
     }
@@ -116,6 +122,14 @@ impl TrackOutline {
             start[0] + (end[0] - start[0]) * t,
             start[1] + (end[1] - start[1]) * t,
         ]
+    }
+
+    /// A raw position-feed point (F1 decimetres, as `car_positions` sends
+    /// it) on the outline's axes: the same rotation build_track_outline.py
+    /// applied (`[x, y] @ [[cos, sin], [-sin, cos]]`), then y flipped for SVG.
+    pub fn feed_point(&self, x: f64, y: f64) -> [f64; 2] {
+        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+        [x * cos - y * sin, -(x * sin + y * cos)]
     }
 
     /// SVG path data for the closed circuit.
@@ -239,6 +253,16 @@ mod tests {
                 .is_err()
         );
         assert!(TrackOutline::from_json("not json").is_err());
+    }
+
+    #[test]
+    fn feed_points_get_the_outline_rotation_and_flip() {
+        let mut t = square();
+        let [x, y] = t.feed_point(10.0, 5.0);
+        assert!((x - 10.0).abs() < 1e-9 && (y + 5.0).abs() < 1e-9);
+        t.rotation_deg = 90.0;
+        let [x, y] = t.feed_point(10.0, 0.0);
+        assert!(x.abs() < 1e-9 && (y + 10.0).abs() < 1e-9, "{x} {y}");
     }
 
     #[test]

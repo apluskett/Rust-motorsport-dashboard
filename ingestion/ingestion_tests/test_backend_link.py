@@ -4,7 +4,7 @@ import pytest
 from backend_link import BackendLink
 from pipeline import Pipeline
 from replay import archive_lines, parse_stream, replay
-from test_shaping import VALIDATOR, session_snapshot
+from test_shaping import POSITION_FRAME, VALIDATOR, compress, session_snapshot
 
 SESSION = {
     "season": 2025,
@@ -453,3 +453,75 @@ def test_pipeline_sends_track_status_only_when_it_changes():
     ]
     assert sink.track[0]["status"] == "green"
     assert p.stats["shape_errors"] == 1
+
+
+def positions(*xs):
+    return {
+        "samples": [
+            {
+                "recorded_at": f"2025-11-09T17:20:0{i}.000Z",
+                "cars": [{"driver_number": 1, "x": x, "y": 0, "on_track": True}],
+            }
+            for i, x in enumerate(xs)
+        ]
+    }
+
+
+def test_buffered_position_samples_go_out_together_in_order():
+    sock = None
+
+    def factory(link):
+        nonlocal sock
+
+        def stop_after_positions(s):
+            if s._last["type"] == "car_positions":
+                s.link._stop.set()
+
+        sock = FakeSocket(link, script=stop_after_positions)
+        return sock
+
+    link = make_link([factory])
+    link.set_session(SESSION)
+    link.submit_positions(positions(1, 2))
+    link.submit_positions(positions(3))
+    link.run(max_connections=1)
+
+    sent = [m for m in sock.sent if m["type"] == "car_positions"]
+    assert len(sent) == 1
+    assert [s["cars"][0]["x"] for s in sent[0]["payload"]["samples"]] == [1, 2, 3]
+    assert sock.sent[0]["type"] == "session_start"
+
+
+def test_a_slow_backend_keeps_only_the_newest_samples():
+    from backend_link import MAX_POSITION_SAMPLES
+
+    link = make_link([])
+    link.set_session(SESSION)
+    link.submit_positions(positions(*range(MAX_POSITION_SAMPLES + 5)))
+    assert len(link._positions) == MAX_POSITION_SAMPLES
+    assert link._positions[0]["cars"][0]["x"] == 5
+    assert link.stats["position_samples_dropped"] == 5
+
+
+def test_positions_before_a_session_are_dropped():
+    link = make_link([])
+    link.submit_positions(positions(1))
+    assert link._positions == []
+
+
+def test_pipeline_sends_positions_only_once_the_session_started():
+    sink = RecordingSink()
+    sink.positions = []
+    sink.submit_positions = sink.positions.append
+    p = Pipeline(sink)
+    p.frame("Position.z", compress(POSITION_FRAME))
+    assert sink.positions == []
+    p.snapshot(session_snapshot())
+    p.frame("Position.z", compress(POSITION_FRAME))
+    assert [c["driver_number"] for c in sink.positions[0]["samples"][-1]["cars"]] == [
+        1,
+        4,
+        5,
+    ]
+    p.frame("Position.z", "garbage")
+    assert len(sink.positions) == 1 and p.stats["shape_errors"] == 1

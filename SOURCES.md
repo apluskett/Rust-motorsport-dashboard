@@ -227,3 +227,50 @@ the format and the explanation requirement.
   Touches `ingestion/src/Ingestion/replay.py` and
   `ingestion_tests/test_backend_link.py`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/30)>
+
+## Moving track map + retired cars off the map (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The track map placed cars from timing gaps, with the
+  leader pinned at the start/finish line, so dots never travelled round
+  the lap. Ingestion now decodes F1's compressed `Position.z` feed and
+  sends a new `car_positions` contract message (newest X/Y of every car,
+  single latest-only slot in the link). The backend keeps the latest
+  position per car (not persisted, no simulation re-run) and attaches it
+  to each live board update, woken by a separate board trigger. The
+  frontend rotates/flips each point the way the track outline was built
+  and draws cars there. Every position sample is sent with its timestamp;
+  the backend keeps the last 4 s per car, and a small page script keeps
+  one dot per car and plays the samples back on F1's own timeline a steady
+  delay behind live, following the replay's speed, so cars move smoothly
+  instead of jumping between updates. The delay is 1 s (`MAP_DELAY_MS`),
+  or as much more as the data's lateness needs to never leave a car
+  waiting; the clock is steered toward it continuously and the map header
+  shows the delay in use. Cars without
+  a live position fall back to the old gap-based placement. `timing_update`
+  gains an optional `retired` flag (F1 `Retired`/`Stopped`); retired or
+  off-track cars are removed from the map and left out of the simulation.
+  Touches ingestion `shaping.py`, `pipeline.py`, `backend_link.py`; the
+  contract schema, examples and DATA_CONTRACT.md; backend `main.rs`,
+  `app.rs`, `race_state/state.rs`, `race_state/live.rs`,
+  `simulation/runner.rs`; frontend `bridge.rs`, `track.rs`, `view.rs`,
+  `live_updates.rs`, `ws_test.rs`, `templates/{layout,panels,mod}.rs`;
+  and `scripts/demo.sh`
+- **PR:** <(TBD)>
+
+## Timing tower + our car's sector times (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The narrow "Gap to cars" column becomes a timing
+  tower: every car in running order with gap to the leader, interval to
+  the car ahead (laps down for lapped cars), tyre compound and age, PIT and
+  OUT tags, retired cars at the bottom, and our car and its rivals
+  highlighted in the map's colours; the ahead/behind gap readout stays on
+  top. The "Track stats — sector times" placeholder now shows our car's
+  latest S1/S2/S3 and lap beside its personal bests, green for a personal
+  best and purple for the session's fastest. The backend keeps each car's
+  latest and best sector times and best lap (`race_state/live.rs`) and
+  sends them with the board (`simulation/runner.rs`); the frontend builds
+  both panels in `bridge.rs` and renders them in `templates/panels.rs`
+  (also `view.rs`, `layout.rs`, `live_updates.rs`, `templates/mod.rs`,
+  `main.rs`, `dashboard.css`). The offensive/defensive recommendation
+  panels are left to their owner (Zack, Sprint 6)
+- **PR:** <(TBD)>

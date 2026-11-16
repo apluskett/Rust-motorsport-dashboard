@@ -1,15 +1,53 @@
 use maud::{Markup, html};
 
 use super::ids;
-use crate::view::{CarRole, DashboardView, Gap, Recommendation};
+use crate::view::{CarRole, DashboardView, Gap, Recommendation, TimeMark};
 
-/// Narrow left column: gaps to the cars directly ahead and behind.
-pub fn gaps(view: &DashboardView) -> Markup {
+/// Left column: our gaps to the cars either side, then every car in
+/// running order (retired cars last), with our car and its rivals coloured
+/// as on the map.
+pub fn timing_tower(view: &DashboardView) -> Markup {
     html! {
-        aside.panel.gaps id=(ids::GAPS) {
-            div.label { "Gap to cars" }
-            (gap_entry("ahead", view.gap_ahead.as_ref()))
-            (gap_entry("behind", view.gap_behind.as_ref()))
+        aside.panel.tower id=(ids::TOWER) {
+            div.tower-gaps {
+                (gap_entry("ahead", view.gap_ahead.as_ref()))
+                (gap_entry("behind", view.gap_behind.as_ref()))
+            }
+            div.label { "Timing tower" }
+            @if view.tower.is_empty() {
+                p.placeholder { "Waiting for timing…" }
+            } @else {
+                table.tower-table {
+                    thead {
+                        tr {
+                            th { "P" }
+                            th { "Car" }
+                            th.num { "Gap" }
+                            th.num { "Int" }
+                            th { "Tyre" }
+                        }
+                    }
+                    tbody {
+                        @for row in &view.tower {
+                            tr class=(format!("tower-row {}", role_class(row.role)))
+                                data-status=[row.status] {
+                                td.pos { (row.position.map_or("—".to_owned(), |p| p.to_string())) }
+                                td.code { (row.label) }
+                                @match row.status {
+                                    Some(status) => {
+                                        td.num.status colspan="2" { (status) }
+                                    }
+                                    None => {
+                                        td.num { (row.gap) }
+                                        td.num { (row.interval) }
+                                    }
+                                }
+                                td.tyre { (row.tyre.as_deref().unwrap_or("—")) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -31,6 +69,19 @@ fn gap_entry(direction: &str, gap: Option<&Gap>) -> Markup {
     }
 }
 
+/// How far behind live the map plays cars back, in ms: long enough that
+/// the next position sample has always arrived, so cars move smoothly
+/// instead of waiting for data. MAP_DELAY_MS overrides the default 1000.
+fn map_delay_ms() -> u64 {
+    static DELAY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        std::env::var("MAP_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000)
+    });
+    *DELAY
+}
+
 pub fn track_map(view: &DashboardView) -> Markup {
     let track = view.track;
     let vb = track.view_box(0.06);
@@ -43,7 +94,11 @@ pub fn track_map(view: &DashboardView) -> Markup {
         section.panel.track-map id=(ids::TRACK_MAP) {
             div.panel-head {
                 h2.label { "Track map & on-track positions" }
-                span.label { (track.circuit) }
+                span.label {
+                    (track.circuit)
+                    // Filled in by the page script once live positions arrive.
+                    span #map-delay {}
+                }
             }
             svg viewBox=(vb.attr()) preserveAspectRatio="xMidYMid meet" role="img"
                 aria-label=(format!("{} track map with car positions", track.circuit)) {
@@ -56,19 +111,34 @@ pub fn track_map(view: &DashboardView) -> Markup {
                         (c.number) (c.letter)
                     }
                 }
-                g #cars {
+                // The page script (layout.rs CAR_MAP_JS) keeps these dots
+                // and glides them to each update's places; data-* sizes
+                // the dots it adds so they match these.
+                g #cars data-r=(car_r) data-font=(car_font) data-span=(vb.span())
+                    data-delay=(map_delay_ms()) {
                     @for car in &view.cars_on_track {
-                        @let [x, y] = track.point_at(car.progress);
-                        g.car.(role_class(car.role)) {
-                            circle cx=(x) cy=(y) r=(car_r) {}
-                            text x=(x + car_r * 1.4) y=(y - car_r * 1.4) font-size=(car_font) {
+                        g class=(format!("car {}", role_class(car.role)))
+                            data-car=(car.number)
+                            transform=(format!("translate({:.0} {:.0})", car.x, car.y)) {
+                            circle r=(car_r) {}
+                            text x=(car_r * 1.4) y=(-car_r * 1.4) font-size=(car_font) {
                                 (car.label)
                             }
                         }
                     }
                 }
             }
+            (car_feed(view))
         }
+    }
+}
+
+/// The cars' places for the page script, as JSON in a hidden element.
+/// Every live update replaces it; the track map itself is never resent.
+pub fn car_feed(view: &DashboardView) -> Markup {
+    let cars = serde_json::to_string(&view.cars_on_track).unwrap_or_else(|_| "[]".into());
+    html! {
+        div #(ids::CAR_FEED) hidden data-cars=(cars) {}
     }
 }
 
@@ -81,13 +151,64 @@ fn role_class(role: CarRole) -> &'static str {
     }
 }
 
-/// Placeholder until sector timing is in the race state.
-pub fn sector_times() -> Markup {
+/// Our car's latest sector and lap times beside its personal bests,
+/// green for a personal best and purple for the session's fastest.
+pub fn sector_times(view: &DashboardView) -> Markup {
     html! {
         section.panel.sector-times id=(ids::SECTOR_TIMES) {
-            h2.label { "Track stats — sector times" }
-            p.placeholder { "S1 / S2 / S3 (and similar)" }
+            div.panel-head {
+                h2.label { "Track stats — sector times" }
+                @if let Some(s) = &view.sectors {
+                    span.label { (s.car) }
+                }
+            }
+            @match &view.sectors {
+                None => p.placeholder { "Waiting for our car's sectors…" },
+                Some(s) => {
+                    table.sector-table {
+                        thead {
+                            tr {
+                                th {}
+                                @for c in &s.cells { th.num { (c.name) } }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                th { "Last" }
+                                @for c in &s.cells {
+                                    td.num.(mark_class(c.last_mark)) { (time(c.last)) }
+                                }
+                            }
+                            tr {
+                                th { "Best" }
+                                @for c in &s.cells {
+                                    td.num.(mark_class(c.best_mark)) { (time(c.best)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+fn mark_class(mark: TimeMark) -> &'static str {
+    match mark {
+        TimeMark::None => "",
+        TimeMark::Green => "pb",
+        TimeMark::Purple => "sb",
+    }
+}
+
+/// "28.431", or "1:16.550" for a minute or more; a dash when unknown.
+fn time(ms: Option<i64>) -> String {
+    match ms {
+        None => "—".into(),
+        Some(ms) if ms >= 60_000 => {
+            format!("{}:{:06.3}", ms / 60_000, (ms % 60_000) as f64 / 1000.0)
+        }
+        Some(ms) => format!("{:.3}", ms as f64 / 1000.0),
     }
 }
 

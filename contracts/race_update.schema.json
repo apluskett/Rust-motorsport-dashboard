@@ -10,7 +10,13 @@
     "v": { "type": "integer", "const": 1 },
     "type": {
       "type": "string",
-      "enum": ["session_start", "timing_update", "track_status", "heartbeat"]
+      "enum": [
+        "session_start",
+        "timing_update",
+        "track_status",
+        "car_positions",
+        "heartbeat"
+      ]
     },
     "seq": { "type": "integer", "minimum": 1 },
     "sent_at": { "type": "string", "format": "date-time" },
@@ -28,6 +34,10 @@
     {
       "if": { "properties": { "type": { "const": "track_status" } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/trackStatus" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "car_positions" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/carPositions" } } }
     },
     {
       "if": { "properties": { "type": { "const": "heartbeat" } } },
@@ -102,7 +112,11 @@
         },
         "tyre_age_laps": { "type": ["integer", "null"], "minimum": 0 },
         "pit_in": { "type": "boolean" },
-        "pit_out": { "type": "boolean" }
+        "pit_out": { "type": "boolean" },
+        "retired": {
+          "type": "boolean",
+          "description": "Optional (added after v1): true once F1 marks the car Retired or Stopped. Absent means false."
+        }
       }
     },
 
@@ -119,6 +133,42 @@
       }
     },
 
+    "carPositions": {
+      "type": "object",
+      "required": ["samples"],
+      "additionalProperties": false,
+      "properties": {
+        "samples": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/positionSample" }
+        }
+      }
+    },
+    "positionSample": {
+      "type": "object",
+      "required": ["recorded_at", "cars"],
+      "additionalProperties": false,
+      "properties": {
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "cars": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/carPosition" }
+        }
+      }
+    },
+    "carPosition": {
+      "type": "object",
+      "required": ["driver_number", "x", "y", "on_track"],
+      "additionalProperties": false,
+      "properties": {
+        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "on_track": { "type": "boolean" }
+      }
+    },
     "heartbeat": {
       "type": "object",
       "additionalProperties": false,

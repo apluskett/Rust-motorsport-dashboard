@@ -29,7 +29,11 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
 use crate::replay::{Replay, ReplayBuffer, Update};
-use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, Recommendation, TrackCar};
+use crate::track::TrackOutline;
+use crate::view::{
+    CarRole, DashboardView, Gap, PlacePrediction, Recommendation, SectorCell, SectorTimes,
+    TimeMark, TowerRow, TrackCar,
+};
 
 /// Positions shown for "our car": the most likely few, in position order.
 const FOCUS_POSITIONS_SHOWN: usize = 4;
@@ -347,12 +351,39 @@ struct BoardRow {
     driver_number: u32,
     code: Option<String>,
     position: Option<u32>,
+    #[serde(default)]
+    lap_number: Option<u32>,
     gap_to_leader_ms: Option<i64>,
+    #[serde(default)]
+    interval_ms: Option<i64>,
+    #[serde(default)]
+    in_pit: bool,
+    /// Latest S1/S2/S3, the session's fastest of each, and fastest lap.
+    #[serde(default)]
+    sectors_ms: [Option<i64>; 3],
+    #[serde(default)]
+    best_sectors_ms: [Option<i64>; 3],
+    #[serde(default)]
+    best_lap_ms: Option<i64>,
     last_lap_time_ms: Option<i64>,
     compound: Option<String>,
     tyre_age_laps: Option<u32>,
     #[serde(default)]
     pit_stops: u32,
+    /// Out of the race: never drawn on the map.
+    #[serde(default)]
+    retired: bool,
+    /// Live place on track, F1's raw coordinates (decimetres).
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    /// F1 says the car is off track (e.g. in the garage): not drawn.
+    #[serde(default)]
+    on_track: Option<bool>,
+    /// Recent live places as [epoch ms, x, y], raw F1 coordinates.
+    #[serde(default)]
+    trail: Vec<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -422,6 +453,8 @@ fn blank_view() -> DashboardView {
         defensive: Recommendation::pending(),
         predictions: Vec::new(),
         predictions_note: None,
+        tower: Vec::new(),
+        sectors: None,
         selected_snapshot: None,
         ..DashboardView::sample()
     }
@@ -444,7 +477,9 @@ fn to_view(record: &Record) -> DashboardView {
         .and_then(tyres);
     view.predictions = place_predictions(record);
     view.predictions_note = record.paused.clone();
-    view.cars_on_track = cars_on_track(record);
+    view.cars_on_track = cars_on_track(record, view.track);
+    view.tower = tower(record);
+    view.sectors = sector_times(record);
 
     let position_of = |n: u32| {
         record
@@ -493,6 +528,142 @@ fn session(record: &Record) -> String {
         _ => return name.to_owned(),
     };
     format!("{name} · {flag}")
+}
+
+/// Who our car is racing, from the focus: coloured the same everywhere.
+fn role_of(record: &Record, n: u32) -> CarRole {
+    match record.focus.as_ref() {
+        Some(f) if f.driver_number == n => CarRole::Own,
+        Some(f) if f.ahead.as_ref().is_some_and(|a| a.driver_number == n) => CarRole::Ahead,
+        Some(f) if f.behind.as_ref().is_some_and(|b| b.driver_number == n) => CarRole::Behind,
+        _ => CarRole::Other,
+    }
+}
+
+/// The timing tower: running order, then retired cars. A lapped car has
+/// no time gap, so it shows how many laps down it is.
+fn tower(record: &Record) -> Vec<TowerRow> {
+    let leader_laps = record
+        .board
+        .iter()
+        .find(|r| r.position == Some(1))
+        .and_then(|r| r.lap_number);
+    let laps_down = |r: &BoardRow| {
+        leader_laps
+            .zip(r.lap_number)
+            .map(|(l, c)| l.saturating_sub(c))
+            .filter(|&n| n > 0)
+    };
+    let seconds = |ms: Option<i64>, r: &BoardRow| match (ms, laps_down(r)) {
+        (Some(ms), _) => format!("+{:.3}", ms as f64 / 1000.0),
+        (None, Some(n)) => format!("+{n} LAP{}", if n == 1 { "" } else { "S" }),
+        (None, None) => "—".to_owned(),
+    };
+
+    let mut rows: Vec<&BoardRow> = record.board.iter().collect();
+    // Running order; retired cars after everyone still racing.
+    rows.sort_by_key(|r| (r.retired, r.position.is_none(), r.position));
+    rows.into_iter()
+        .map(|r| {
+            let leader = r.position == Some(1) && !r.retired;
+            // F1 doesn't always give the leader a numeric gap, so the
+            // backend can't work out P2's interval; for P2 it's the gap.
+            let interval_ms = r
+                .interval_ms
+                .or(r.gap_to_leader_ms.filter(|_| r.position == Some(2)));
+            TowerRow {
+                position: r.position,
+                label: r
+                    .code
+                    .clone()
+                    .unwrap_or_else(|| r.driver_number.to_string()),
+                gap: if leader {
+                    "Leader".into()
+                } else {
+                    seconds(r.gap_to_leader_ms, r)
+                },
+                interval: if leader {
+                    "—".into()
+                } else {
+                    seconds(interval_ms, r)
+                },
+                tyre: r.compound.as_deref().map(|c| {
+                    let initial = c.chars().next().unwrap_or('?');
+                    match r.tyre_age_laps {
+                        Some(age) => format!("{initial} {age}"),
+                        None => initial.to_string(),
+                    }
+                }),
+                role: role_of(record, r.driver_number),
+                status: if r.retired {
+                    Some("OUT")
+                } else if r.in_pit {
+                    Some("PIT")
+                } else {
+                    None
+                },
+            }
+        })
+        .collect()
+}
+
+/// Our car's latest sectors and lap beside its bests. Purple: fastest of
+/// anyone this session; green: our own best.
+fn sector_times(record: &Record) -> Option<SectorTimes> {
+    let n = record.focus.as_ref()?.driver_number;
+    let ours = record.board.iter().find(|r| r.driver_number == n)?;
+    if ours.sectors_ms.iter().all(Option::is_none) && ours.last_lap_time_ms.is_none() {
+        return None;
+    }
+    // Session bests across every car: index 0-2 sectors, 3 the lap.
+    let session_best = |i: usize| {
+        record
+            .board
+            .iter()
+            .filter_map(|r| {
+                if i < 3 {
+                    r.best_sectors_ms[i]
+                } else {
+                    r.best_lap_ms
+                }
+            })
+            .min()
+    };
+    let mark = |time: Option<i64>, own_best: Option<i64>, i: usize| match time {
+        Some(t) if Some(t) == session_best(i) => TimeMark::Purple,
+        Some(t) if Some(t) == own_best => TimeMark::Green,
+        _ => TimeMark::None,
+    };
+    let lasts = [
+        ours.sectors_ms[0],
+        ours.sectors_ms[1],
+        ours.sectors_ms[2],
+        ours.last_lap_time_ms,
+    ];
+    let bests = [
+        ours.best_sectors_ms[0],
+        ours.best_sectors_ms[1],
+        ours.best_sectors_ms[2],
+        ours.best_lap_ms,
+    ];
+    Some(SectorTimes {
+        car: ours.code.clone().unwrap_or_else(|| n.to_string()),
+        cells: ["S1", "S2", "S3", "Lap"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| SectorCell {
+                name,
+                last: lasts[i],
+                best: bests[i],
+                last_mark: mark(lasts[i], bests[i], i),
+                best_mark: if bests[i].is_some() && bests[i] == session_best(i) {
+                    TimeMark::Purple
+                } else {
+                    TimeMark::None
+                },
+            })
+            .collect(),
+    })
 }
 
 /// "MEDIUM · 12 laps · 1 stop", leaving out whatever timing hasn't sent.
@@ -545,11 +716,14 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
         .collect()
 }
 
-/// Dots on the track map. Timing data has no on-track positions, so each
-/// car is placed by its gap to the leader as a fraction of a lap behind
-/// him, with the leader at the start/finish line. Spacing is real; where
-/// the pack is on the circuit is not. Lapped cars (no gap) are left off.
-fn cars_on_track(record: &Record) -> Vec<TrackCar> {
+/// Dots on the track map. A car with a live position (`car_positions`) is
+/// drawn exactly there. One without (no position feed, e.g. an older
+/// recording) is placed by its gap to the leader as a fraction of a lap
+/// behind him, with the leader at the start/finish line: spacing is real,
+/// where the pack is on the circuit is not. Cars out of the race (retired,
+/// stopped, F1 says off track, or no position at all) are left off, as are
+/// lapped cars with no live position (no gap to place them by).
+fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
     let leader_lap_s = record
         .board
         .iter()
@@ -558,35 +732,46 @@ fn cars_on_track(record: &Record) -> Vec<TrackCar> {
         .filter(|&ms| ms > 0)
         .map_or(DEFAULT_LAP_S, |ms| ms as f64 / 1000.0);
 
-    let focus = record.focus.as_ref();
-
-    let role = |n: u32| match focus {
-        Some(f) if f.driver_number == n => CarRole::Own,
-
-        Some(f) if f.ahead.as_ref().is_some_and(|a| a.driver_number == n) => CarRole::Ahead,
-
-        Some(f) if f.behind.as_ref().is_some_and(|b| b.driver_number == n) => CarRole::Behind,
-
-        _ => CarRole::Other,
-    };
-
     record
         .board
         .iter()
-        .filter(|r| r.position.is_some())
+        .filter(|r| r.position.is_some() && !r.retired && r.on_track != Some(false))
         .filter_map(|r| {
+            let label = r
+                .code
+                .clone()
+                .unwrap_or_else(|| r.driver_number.to_string());
+            let role = role_of(record, r.driver_number);
+
+            if let (Some(x), Some(y)) = (r.x, r.y) {
+                let [x, y] = track.feed_point(x, y);
+                let trail = r
+                    .trail
+                    .iter()
+                    .map(|&[at, x, y]| {
+                        let [x, y] = track.feed_point(x, y);
+                        [at, x, y]
+                    })
+                    .collect();
+                return Some(TrackCar {
+                    number: r.driver_number,
+                    label,
+                    x,
+                    y,
+                    role,
+                    trail,
+                });
+            }
+
             let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
-
-            Some(TrackCar {
-                label: r
-                    .code
-                    .clone()
-                    .unwrap_or_else(|| r.driver_number.to_string()),
-
-                progress: (-gap_s / leader_lap_s).rem_euclid(1.0),
-
-                role: role(r.driver_number),
-            })
+            let progress = (-gap_s / leader_lap_s).rem_euclid(1.0);
+            Some(TrackCar::at_progress(
+                track,
+                r.driver_number,
+                &label,
+                progress,
+                role,
+            ))
         })
         .collect()
 }
@@ -820,7 +1005,7 @@ mod tests {
                       "outcome": null}}"#;
 
         let html = render(board).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
         assert!(html.contains("3 / 71"));
         assert!(html.contains("Safety car"));
         assert!(html.contains("Paused under the safety car"));
@@ -833,15 +1018,19 @@ mod tests {
     #[test]
     fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
         assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
-        assert!(html.contains("id=\"track-map\""));
+        assert!(html.contains("id=\"car-feed\""));
 
         // No focus car: likeliest winners.
         assert!(html.contains("56%") && html.contains("23%"));
         assert!(html.contains("NOR") && html.contains("ANT"));
-        assert!(!html.contains("BOR")); // lapped: no gap, not drawn
+        // Lapped BOR: in the tower, but no gap to place him on the map by.
+        let feed = &html[html.find("id=\"car-feed\"").unwrap()..];
+        let feed = &feed[..feed.find('>').unwrap()];
+        assert!(!feed.contains("BOR"));
+        assert!(html.contains(">BOR<"));
     }
 
     #[test]
@@ -887,17 +1076,140 @@ mod tests {
         assert!(!html.contains(sample.tyres.as_deref().unwrap()));
     }
 
+    use crate::track::interlagos;
+
+    fn place(car: &TrackCar) -> [f64; 2] {
+        [car.x, car.y]
+    }
+
     #[test]
-    fn cars_are_spaced_by_gap_behind_the_leader() {
+    fn without_positions_cars_are_spaced_by_gap_behind_the_leader() {
         let view = to_view(&serde_json::from_str(&record(false)).unwrap());
+        let track = interlagos();
 
-        assert_eq!(view.cars_on_track[0].progress, 0.0);
+        // Leader on the line; 1.824 s behind on a 74.36 s lap: just short of it.
+        assert_eq!(place(&view.cars_on_track[0]), track.point_at(0.0));
+        assert_eq!(
+            place(&view.cars_on_track[1]),
+            track.point_at(1.0 - 1.824 / 74.36)
+        );
+        // Lapped BOR (no gap, no position) is left off.
+        assert_eq!(view.cars_on_track.len(), 2);
+    }
 
-        let behind = view.cars_on_track[1].progress;
+    #[test]
+    fn live_positions_place_cars_and_retired_or_off_track_cars_are_removed() {
+        let board = r#"{"type": "board", "lap": 20, "total_laps": 71,
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1,
+               "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true,
+               "trail": [[1762708800000, -4400, 1800], [1762708800250, -4512, 1873]]},
+              {"driver_number": 12, "code": "ANT", "position": 2,
+               "gap_to_leader_ms": 1824, "x": 2000, "y": -300, "on_track": true},
+              {"driver_number": 16, "code": "LEC", "position": 19,
+               "gap_to_leader_ms": 90000, "retired": true,
+               "x": 100, "y": 100, "on_track": true},
+              {"driver_number": 5, "code": "BOR", "position": 20,
+               "gap_to_leader_ms": null, "x": 50, "y": 50, "on_track": false}],
+            "predictions": [], "focus": null}"#;
+        let view = to_view(&serde_json::from_str(board).unwrap());
+        let track = interlagos();
 
-        // 1.824 s behind on a 74.36 s lap:
-        // just short of the start/finish line.
-        assert!((behind - (1.0 - 1.824 / 74.36)).abs() < 1e-9);
+        let numbers: Vec<u32> = view.cars_on_track.iter().map(|c| c.number).collect();
+        assert_eq!(numbers, [4, 12]);
+        assert_eq!(
+            place(&view.cars_on_track[0]),
+            track.feed_point(-4512.0, 1873.0)
+        );
+        // NOR's trail comes through on the same axes, times unchanged.
+        let [at, x, y] = view.cars_on_track[0].trail[0];
+        assert_eq!(at, 1_762_708_800_000.0);
+        assert_eq!([x, y], track.feed_point(-4400.0, 1800.0));
+        assert!(view.cars_on_track[1].trail.is_empty());
+        assert_eq!(
+            place(&view.cars_on_track[1]),
+            track.feed_point(2000.0, -300.0)
+        );
+    }
+
+    fn tower_record() -> Record {
+        serde_json::from_str(
+            r#"{"type": "board", "lap": 20, "total_laps": 71,
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1, "lap_number": 20,
+               "gap_to_leader_ms": 0, "compound": "MEDIUM", "tyre_age_laps": 20,
+               "sectors_ms": [28000, 30000, 18000], "best_sectors_ms": [27800, 30000, 17900],
+               "best_lap_ms": 75700, "last_lap_time_ms": 76000},
+              {"driver_number": 1, "code": "VER", "position": 2, "lap_number": 20,
+               "gap_to_leader_ms": 1824, "interval_ms": null, "compound": "HARD",
+               "tyre_age_laps": 3, "in_pit": false,
+               "sectors_ms": [27900, 30100, 17800], "best_sectors_ms": [27900, 30100, 17800],
+               "best_lap_ms": 76100, "last_lap_time_ms": 76200},
+              {"driver_number": 16, "code": "LEC", "position": 19, "lap_number": 6,
+               "gap_to_leader_ms": null, "retired": true},
+              {"driver_number": 63, "code": "RUS", "position": 3, "lap_number": 20,
+               "gap_to_leader_ms": 4000, "interval_ms": 2176, "in_pit": true},
+              {"driver_number": 43, "code": "COL", "position": 18, "lap_number": 19,
+               "gap_to_leader_ms": null, "interval_ms": null}],
+            "predictions": [],
+            "focus": {"driver_number": 1, "position": 2,
+                      "ahead": {"driver_number": 4, "gap_ms": 1824},
+                      "behind": {"driver_number": 63, "gap_ms": 2176}, "outcome": null}}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tower_lists_running_order_then_retired_cars() {
+        let rows = tower(&tower_record());
+        let order: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(order, ["NOR", "VER", "RUS", "COL", "LEC"]);
+
+        assert_eq!(
+            (rows[0].gap.as_str(), rows[0].interval.as_str()),
+            ("Leader", "—")
+        );
+        assert_eq!(
+            (rows[1].gap.as_str(), rows[1].interval.as_str()),
+            ("+1.824", "+1.824")
+        );
+        assert_eq!(rows[1].tyre.as_deref(), Some("H 3"));
+        assert_eq!(rows[1].role, CarRole::Own);
+        assert_eq!(rows[0].role, CarRole::Ahead);
+        assert_eq!(
+            (rows[2].role, rows[2].status),
+            (CarRole::Behind, Some("PIT"))
+        );
+        assert_eq!(rows[3].gap, "+1 LAP");
+        assert_eq!(rows[4].status, Some("OUT"));
+    }
+
+    #[test]
+    fn sector_times_mark_personal_and_session_bests() {
+        let s = sector_times(&tower_record()).unwrap();
+        assert_eq!(s.car, "VER");
+        let marks: Vec<TimeMark> = s.cells.iter().map(|c| c.last_mark).collect();
+        // S1 27.9 is VER's best but NOR has 27.8; S2 30.1 own best only;
+        // S3 17.8 fastest of anyone; lap 76.2 slower than his 76.1 best.
+        assert_eq!(
+            marks,
+            [
+                TimeMark::Green,
+                TimeMark::Green,
+                TimeMark::Purple,
+                TimeMark::None
+            ]
+        );
+        assert_eq!(s.cells[3].best, Some(76_100));
+        assert_eq!(s.cells[3].best_mark, TimeMark::None); // NOR's 75.7 is faster
+    }
+
+    #[test]
+    fn tower_and_sectors_render_in_a_live_update() {
+        let html = dashboard_update(&to_view(&tower_record())).into_string();
+        assert!(html.contains("id=\"timing-tower\"") && html.contains("id=\"sector-times\""));
+        assert!(html.contains("+1 LAP") && html.contains(">OUT<"));
+        assert!(html.contains("1:16.200"));
     }
 
     #[test]
