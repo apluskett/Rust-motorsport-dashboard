@@ -587,13 +587,8 @@ fn tower(record: &Record) -> Vec<TowerRow> {
                 } else {
                     seconds(interval_ms, r)
                 },
-                tyre: r.compound.as_deref().map(|c| {
-                    let initial = c.chars().next().unwrap_or('?');
-                    match r.tyre_age_laps {
-                        Some(age) => format!("{initial} {age}"),
-                        None => initial.to_string(),
-                    }
-                }),
+                compound: r.compound.clone(),
+                tyre_laps: r.tyre_age_laps,
                 role: role_of(record, r.driver_number),
                 status: if r.retired {
                     Some("OUT")
@@ -1197,7 +1192,8 @@ mod tests {
             (rows[1].gap.as_str(), rows[1].interval.as_str()),
             ("+1.824", "+1.824")
         );
-        assert_eq!(rows[1].tyre.as_deref(), Some("H 3"));
+        assert_eq!(rows[1].compound.as_deref(), Some("HARD"));
+        assert_eq!(rows[1].tyre_laps, Some(3));
         assert_eq!(rows[1].role, CarRole::Own);
         assert_eq!(rows[0].role, CarRole::Ahead);
         assert_eq!(
@@ -1263,6 +1259,9 @@ mod tests {
         assert!(html.contains("id=\"timing-tower\"") && html.contains("id=\"sector-times\""));
         assert!(html.contains("+1 LAP") && html.contains(">OUT<"));
         assert!(html.contains("1:16.200"));
+        // VER on 3-lap-old hards: white H badge, laps in their own column.
+        assert!(html.contains(r#"<span class="tyre-badge hard" title="HARD">H</span>"#));
+        assert!(html.contains(r#"<td class="num laps">3</td>"#));
     }
 
     #[test]

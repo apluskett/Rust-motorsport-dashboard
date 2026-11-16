@@ -122,9 +122,23 @@ body {
   font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 4px 4px; }
 .tower-table td { padding: 3px 4px; border-top: 1px solid var(--panel-border); white-space: nowrap; }
 .tower-table .num, .sector-table .num { text-align: right; }
+/* Car code takes the slack, so the timing columns sit apart on the right. */
+.tower-table .code { width: 100%; }
+.tower-table td.num, .tower-table th.num { padding-left: 14px; }
+.tower-table .tyre { text-align: center; padding-left: 14px; }
 .tower-table .pos { color: var(--muted); width: 2ch; }
 .tower-table .code { font-weight: 600; }
-.tower-table .tyre { color: var(--muted); }
+.tower-table .laps { color: var(--muted); }
+/* Pirelli compound colours. */
+.tyre-badge { display: inline-block; width: 16px; height: 16px; line-height: 12px;
+  border: 2px solid currentColor; border-radius: 50%; text-align: center;
+  font-size: 9px; font-weight: 700; box-sizing: border-box; }
+.tyre-badge.soft { color: #e8002d; }
+.tyre-badge.medium { color: #ffd12e; }
+.tyre-badge.hard { color: #f0f0ec; }
+.tyre-badge.inter { color: #43b02a; }
+.tyre-badge.wet { color: #0067ad; }
+.tyre-badge.unknown { color: var(--muted); }
 .tower-row { box-shadow: inset 3px 0 0 transparent; }
 .tower-row.car-own { box-shadow: inset 3px 0 0 var(--accent); background: rgba(166, 25, 46, 0.18); }
 .tower-row.car-ahead { box-shadow: inset 3px 0 0 var(--offensive); }

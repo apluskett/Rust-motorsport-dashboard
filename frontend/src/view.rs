@@ -61,8 +61,10 @@ pub struct TowerRow {
     pub gap: String,
     /// To the car directly ahead, same style.
     pub interval: String,
-    /// Compound initial and age, e.g. "M 12".
-    pub tyre: Option<String>,
+    /// Tyre compound as timing sends it, e.g. "MEDIUM".
+    pub compound: Option<String>,
+    /// Laps on the current tyres.
+    pub tyre_laps: Option<u32>,
     /// Our car and its rivals, coloured as on the map.
     pub role: CarRole,
     /// "PIT" in the pit lane, "OUT" once retired.
@@ -196,19 +198,20 @@ impl DashboardView {
                 seconds: -2.115,
             }),
             tower: [
-                (1, "VER", "Leader", "—", "M 18", CarRole::Other),
-                (2, "NOR", "+2.104", "+2.104", "M 16", CarRole::Other),
-                (3, "LEC", "+5.880", "+3.776", "H 4", CarRole::Ahead),
-                (4, "HAM", "+7.722", "+1.842", "S 14", CarRole::Own),
-                (5, "RUS", "+9.837", "+2.115", "M 15", CarRole::Behind),
+                (1, "VER", "Leader", "—", "MEDIUM", 18, CarRole::Other),
+                (2, "NOR", "+2.104", "+2.104", "MEDIUM", 16, CarRole::Other),
+                (3, "LEC", "+5.880", "+3.776", "HARD", 4, CarRole::Ahead),
+                (4, "HAM", "+7.722", "+1.842", "SOFT", 14, CarRole::Own),
+                (5, "RUS", "+9.837", "+2.115", "MEDIUM", 15, CarRole::Behind),
             ]
             .into_iter()
-            .map(|(p, label, gap, interval, tyre, role)| TowerRow {
+            .map(|(p, label, gap, interval, compound, laps, role)| TowerRow {
                 position: Some(p),
                 label: label.into(),
                 gap: gap.into(),
                 interval: interval.into(),
-                tyre: Some(tyre.into()),
+                compound: Some(compound.into()),
+                tyre_laps: Some(laps),
                 role,
                 status: None,
             })

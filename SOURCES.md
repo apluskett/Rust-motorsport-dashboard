@@ -287,3 +287,14 @@ the format and the explanation requirement.
   `live_updates.rs`, `templates/predictions.rs`, `templates/panels.rs` and
   `dashboard.css`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/32)>
+
+## Timing tower columns: spacing, tyre colours, laps (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** In the timing tower, the car code column now takes
+  the spare width so Gap and Int sit apart on the right with more space
+  between them; the tyre shows as the compound's initial in its Pirelli
+  colour (red soft, yellow medium, white hard, green inter, blue wet); and
+  laps on the current tyres are their own column. Touches
+  `frontend/src/view.rs`, `bridge.rs`, `templates/panels.rs` and
+  `dashboard.css`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/33)>
