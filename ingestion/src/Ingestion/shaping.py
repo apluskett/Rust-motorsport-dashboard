@@ -502,29 +502,16 @@ def decode_z(payload: str) -> Any:
         raise ShapeError(f"undecodable .z payload: {e}") from e
 
 
-def shape_car_positions(payload: Any) -> dict:
-    """A contract ``car_positions`` payload from one ``Position.z`` frame.
-
-    A frame batches several samples a fraction of a second apart; only the
-    newest is sent, since the dashboard draws where each car is now. X/Y are
-    F1's own coordinates (decimetres), the same system the track outline was
-    built in. ``on_track`` is F1's ``Status`` ("OnTrack" vs "OffTrack", e.g.
-    in the garage after retiring).
-    """
-    data = decode_z(payload) if isinstance(payload, str) else payload
-    samples = data.get("Position") if isinstance(data, dict) else None
-    if not isinstance(samples, list) or not samples:
-        raise ShapeError("Position frame has no samples")
-    latest = samples[-1]
-    if not isinstance(latest, dict) or not isinstance(latest.get("Entries"), dict):
-        raise ShapeError("Position sample has no entries")
+def _position_sample(sample: Any) -> dict | None:
+    """One timestamped sample of every car's place, or None if unusable."""
+    if not isinstance(sample, dict) or not isinstance(sample.get("Entries"), dict):
+        return None
     try:
-        recorded_at = format_utc(latest.get("Timestamp"))
-    except (TypeError, ValueError) as e:
-        raise ShapeError(f"bad Position timestamp: {e}") from e
-
+        recorded_at = format_utc(sample.get("Timestamp"))
+    except (TypeError, ValueError):
+        return None
     cars = []
-    for key, entry in latest["Entries"].items():
+    for key, entry in sample["Entries"].items():
         number = _int_in(key, 0, 199)
         if number is None or not isinstance(entry, dict):
             continue
@@ -542,9 +529,31 @@ def shape_car_positions(payload: Any) -> dict:
             }
         )
     if not cars:
-        raise ShapeError("Position sample has no usable cars")
+        return None
     cars.sort(key=lambda c: c["driver_number"])
     return {"recorded_at": recorded_at, "cars": cars}
+
+
+def shape_car_positions(payload: Any) -> dict:
+    """A contract ``car_positions`` payload from one ``Position.z`` frame.
+
+    A frame batches several samples a fraction of a second apart. All of
+    them are sent, oldest first, each with its own timestamp: the dashboard
+    plays them back a moment behind live, so cars move on F1's real
+    timeline instead of jumping from frame to frame. X/Y are F1's own
+    coordinates (decimetres), the same system the track outline was built
+    in. ``on_track`` is F1's ``Status`` ("OnTrack" vs "OffTrack", e.g. in
+    the garage after retiring).
+    """
+    data = decode_z(payload) if isinstance(payload, str) else payload
+    raw = data.get("Position") if isinstance(data, dict) else None
+    if not isinstance(raw, list) or not raw:
+        raise ShapeError("Position frame has no samples")
+    samples = [s for s in map(_position_sample, raw) if s is not None]
+    if not samples:
+        raise ShapeError("Position frame has no usable samples")
+    samples.sort(key=lambda s: s["recorded_at"])
+    return {"samples": samples}
 
 
 def heartbeat_payload() -> dict:

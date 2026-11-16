@@ -12,9 +12,10 @@ neutralised laps count as race pace. So the session's whole track-status
 history is kept and sent in full on every connection, after
 ``session_start``; the backend treats a repeat as the same change.
 
-``submit_positions`` is also apart from the queue, as a single slot: car
-positions arrive several times a second and only the newest matters, so a
-new one replaces any not yet sent, and they never crowd out timing data.
+``submit_positions`` is also apart from the queue: car position samples
+collect in a short buffer and go out together in the next
+``car_positions`` message, so they never crowd out timing data. If the
+backend falls behind, only the newest ``MAX_POSITION_SAMPLES`` are kept.
 
 Per the contract (Project-Manual/DATA_CONTRACT.md):
 - ``seq`` starts at 1 on every new connection.
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 # How long the worker waits for timing data before checking positions again.
 POLL_S = 0.05
+# Position samples held while the backend is slow or down: about 10 s.
+MAX_POSITION_SAMPLES = 40
 
 
 class LinkClosed(Exception):
@@ -80,8 +83,8 @@ class BackendLink:
         # part-way through the old list starts over.
         self._track: list[dict] = []
         self._track_epoch = 0
-        # Newest car positions not yet sent (single slot; see module doc).
-        self._positions: dict | None = None
+        # Car position samples not yet sent, oldest first (see module doc).
+        self._positions: list[dict] = []
         self._inflight: dict | None = None  # a timing payload sent but not answered
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -105,7 +108,7 @@ class BackendLink:
                 # driver list, so statuses from before it are this session's.)
                 self._track = []
                 self._track_epoch += 1
-                self._positions = None
+                self._positions = []
             self._session_key = key
             self._session = payload
             self._session_version += 1
@@ -117,14 +120,16 @@ class BackendLink:
             self._track.append(payload)
 
     def submit_positions(self, payload: dict) -> None:
-        """The newest car positions; replaces any not yet sent."""
+        """Car position samples, sent with the next car_positions message."""
         if self._session is None:
             self.stats["dropped_no_session"] += 1
             return
         with self._lock:
-            if self._positions is not None:
-                self.stats["positions_superseded"] += 1
-            self._positions = payload
+            self._positions.extend(payload["samples"])
+            excess = len(self._positions) - MAX_POSITION_SAMPLES
+            if excess > 0:
+                del self._positions[:excess]
+                self.stats["position_samples_dropped"] += excess
 
     def submit_timing(self, payload: dict) -> None:
         if self._session is None:
@@ -220,9 +225,9 @@ class BackendLink:
                         track_sent += 1
 
                     with self._lock:
-                        positions, self._positions = self._positions, None
-                    if positions is not None:
-                        send("car_positions", positions)
+                        samples, self._positions = self._positions, []
+                    if samples:
+                        send("car_positions", {"samples": samples})
 
                 if self._inflight is None:
                     try:

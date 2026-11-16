@@ -110,6 +110,9 @@ pub struct BoardRow {
     pub y: Option<i64>,
     /// F1's own off-track flag (e.g. parked in the garage).
     pub on_track: Option<bool>,
+    /// Recent places as [epoch ms, x, y], oldest first, for the map's
+    /// smooth playback. Empty without a position feed.
+    pub trail: Vec<[i64; 3]>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -203,6 +206,11 @@ impl RunInputs {
                     x: spot.map(|p| p.x),
                     y: spot.map(|p| p.y),
                     on_track: spot.map(|p| p.on_track),
+                    trail: live
+                        .trails
+                        .get(&n)
+                        .map(|t| t.iter().map(|&(at, x, y)| [at, x, y]).collect())
+                        .unwrap_or_default(),
                 }
             })
             .collect();

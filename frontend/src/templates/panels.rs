@@ -31,6 +31,19 @@ fn gap_entry(direction: &str, gap: Option<&Gap>) -> Markup {
     }
 }
 
+/// How far behind live the map plays cars back, in ms: long enough that
+/// the next position sample has always arrived, so cars move smoothly
+/// instead of waiting for data. MAP_DELAY_MS overrides the default 1000.
+fn map_delay_ms() -> u64 {
+    static DELAY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        std::env::var("MAP_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000)
+    });
+    *DELAY
+}
+
 pub fn track_map(view: &DashboardView) -> Markup {
     let track = view.track;
     let vb = track.view_box(0.06);
@@ -59,7 +72,8 @@ pub fn track_map(view: &DashboardView) -> Markup {
                 // The page script (layout.rs CAR_MAP_JS) keeps these dots
                 // and glides them to each update's places; data-* sizes
                 // the dots it adds so they match these.
-                g #cars data-r=(car_r) data-font=(car_font) data-span=(vb.span()) {
+                g #cars data-r=(car_r) data-font=(car_font) data-span=(vb.span())
+                    data-delay=(map_delay_ms()) {
                     @for car in &view.cars_on_track {
                         g class=(format!("car {}", role_class(car.role)))
                             data-car=(car.number)

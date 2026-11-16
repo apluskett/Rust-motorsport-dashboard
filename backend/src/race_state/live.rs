@@ -100,7 +100,14 @@ pub struct LiveRace {
     pub flags: Vec<(i64, FlagState)>,
     /// Newest place on track of each car, from `car_positions`.
     pub positions: BTreeMap<u32, CarPosition>,
+    /// Each car's recent places as (epoch ms, x, y), oldest first, covering
+    /// the last `TRAIL_MS`: the dashboard plays these back slightly behind
+    /// live so cars move on F1's real timeline.
+    pub trails: BTreeMap<u32, VecDeque<(i64, i64, i64)>>,
 }
+
+/// How much position history each car keeps for playback.
+pub const TRAIL_MS: i64 = 4_000;
 
 impl LiveRace {
     /// A `session_start` was stored as `session_id`.
@@ -112,6 +119,7 @@ impl LiveRace {
         if self.session_id != Some(session_id) {
             self.drivers.clear();
             self.positions.clear();
+            self.trails.clear();
             self.race_started = false;
             self.flags.clear();
         }
@@ -155,14 +163,31 @@ impl LiveRace {
         Ok(())
     }
 
-    /// Store the newest car positions. Cars not in the roster are skipped,
-    /// not an error: the map just has nothing to draw for them. Positions
-    /// don't change the race (no version bump), so they never cause a new
-    /// simulation run; they only move dots on the map.
+    /// Store car position samples. Cars not in the roster, and samples
+    /// with an unreadable timestamp, are skipped rather than an error: the
+    /// map just has nothing to draw for them. Positions don't change the
+    /// race (no version bump), so they never cause a new simulation run;
+    /// they only move dots on the map. Returns how many car places were
+    /// stored.
     pub fn apply_positions(&mut self, update: &CarPositions) -> usize {
         let mut stored = 0;
-        for car in &update.cars {
-            if self.roster.contains_key(&car.driver_number) {
+        for sample in &update.samples {
+            let Some(at) = epoch_ms(&sample.recorded_at) else {
+                continue;
+            };
+            for car in &sample.cars {
+                if !self.roster.contains_key(&car.driver_number) {
+                    continue;
+                }
+                let trail = self.trails.entry(car.driver_number).or_default();
+                // Only move forward in time: a resent or late sample is old news.
+                if trail.back().is_some_and(|&(t, _, _)| t >= at) {
+                    continue;
+                }
+                trail.push_back((at, car.x, car.y));
+                while trail.front().is_some_and(|&(t, _, _)| t < at - TRAIL_MS) {
+                    trail.pop_front();
+                }
                 self.positions.insert(car.driver_number, *car);
                 stored += 1;
             }
@@ -562,34 +587,62 @@ mod tests {
         assert_eq!(race.flag(), FlagState::Green);
     }
 
+    use super::super::state::PositionSample;
+
+    fn sample(at: &str, cars: &[(u32, i64)]) -> PositionSample {
+        PositionSample {
+            recorded_at: at.into(),
+            cars: cars
+                .iter()
+                .map(|&(n, x)| CarPosition {
+                    driver_number: n,
+                    x,
+                    y: -x,
+                    on_track: true,
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn positions_are_stored_for_known_cars_without_a_new_version() {
         let mut race = race();
         let before = race.version;
         let stored = race.apply_positions(&CarPositions {
-            recorded_at: "2025-11-09T17:20:01.150Z".into(),
-            cars: vec![
-                CarPosition {
-                    driver_number: 44,
-                    x: 10,
-                    y: -20,
-                    on_track: true,
-                },
-                CarPosition {
-                    driver_number: 99,
-                    x: 0,
-                    y: 0,
-                    on_track: true,
-                },
+            samples: vec![
+                sample("2025-11-09T17:20:00.900Z", &[(44, 5), (99, 0)]),
+                sample("2025-11-09T17:20:01.150Z", &[(44, 10)]),
             ],
         });
-        assert_eq!(stored, 1);
+        assert_eq!(stored, 2);
         assert_eq!(race.positions[&44].x, 10);
         assert!(!race.positions.contains_key(&99));
         assert_eq!(race.version, before);
+        let trail: Vec<i64> = race.trails[&44].iter().map(|&(_, x, _)| x).collect();
+        assert_eq!(trail, [5, 10]);
 
         race.apply_session(8, &start(Some(71)));
-        assert!(race.positions.is_empty());
+        assert!(race.positions.is_empty() && race.trails.is_empty());
+    }
+
+    #[test]
+    fn trails_keep_only_recent_new_samples() {
+        let mut race = race();
+        for (at, x) in [
+            ("2025-11-09T17:20:00.000Z", 1),
+            ("2025-11-09T17:20:02.000Z", 2),
+            ("2025-11-09T17:20:01.000Z", 99), // late: older than the newest
+            ("2025-11-09T17:20:05.000Z", 3),
+            ("bad", 4),
+        ] {
+            race.apply_positions(&CarPositions {
+                samples: vec![sample(at, &[(44, x)])],
+            });
+        }
+        let trail: Vec<i64> = race.trails[&44].iter().map(|&(_, x, _)| x).collect();
+        // 17:20:00 is more than TRAIL_MS before 17:20:05.
+        assert_eq!(trail, [2, 3]);
+        assert_eq!(race.positions[&44].x, 3);
     }
 
     #[test]

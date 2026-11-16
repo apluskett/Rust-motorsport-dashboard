@@ -41,11 +41,19 @@ pub struct TrackStatus {
     pub status: FlagState,
 }
 
-/// Every car's place on track, from a `car_positions` message. X/Y are F1's
-/// own coordinates (decimetres). See DATA_CONTRACT.md.
+/// Cars' places on track, from a `car_positions` message: timestamped
+/// samples, oldest first. See DATA_CONTRACT.md.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CarPositions {
+    pub samples: Vec<PositionSample>,
+}
+
+/// Every car's place at one moment. X/Y are F1's own coordinates
+/// (decimetres).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionSample {
     pub recorded_at: String,
     pub cars: Vec<CarPosition>,
 }
@@ -162,14 +170,14 @@ mod tests {
         assert!(!update.retired);
 
         let positions: CarPositions = serde_json::from_str(
-            r#"{"recorded_at": "2025-11-09T17:20:01.150Z",
-                "cars": [{"driver_number": 1, "x": -4512, "y": 1873, "on_track": true}]}"#,
+            r#"{"samples": [{"recorded_at": "2025-11-09T17:20:01.150Z",
+                "cars": [{"driver_number": 1, "x": -4512, "y": 1873, "on_track": true}]}]}"#,
         )
         .unwrap();
-        assert_eq!(positions.cars[0].x, -4512);
+        assert_eq!(positions.samples[0].cars[0].x, -4512);
         assert!(
             serde_json::from_str::<CarPositions>(
-                r#"{"recorded_at": "x", "cars": [{"driver_number": 1, "x": 1.5, "y": 0, "on_track": true}]}"#
+                r#"{"samples": [{"recorded_at": "x", "cars": [{"driver_number": 1, "x": 1.5, "y": 0, "on_track": true}]}]}"#
             )
             .is_err()
         );

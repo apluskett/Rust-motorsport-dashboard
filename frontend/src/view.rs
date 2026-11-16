@@ -59,6 +59,11 @@ pub struct TrackCar {
     pub x: f64,
     pub y: f64,
     pub role: CarRole,
+    /// Recent live places as [epoch ms, x, y] on the same axes, oldest
+    /// first. The page plays these back slightly behind live for smooth
+    /// movement. Empty for a car placed by gap.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<[f64; 3]>,
 }
 
 impl TrackCar {
@@ -78,6 +83,7 @@ impl TrackCar {
             x,
             y,
             role,
+            trail: Vec::new(),
         }
     }
 }

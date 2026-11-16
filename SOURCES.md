@@ -238,8 +238,11 @@ the format and the explanation requirement.
   position per car (not persisted, no simulation re-run) and attaches it
   to each live board update, woken by a separate board trigger. The
   frontend rotates/flips each point the way the track outline was built
-  and draws cars there; a small page script keeps one dot per car and
-  glides it between updates instead of re-rendering the map. Cars without
+  and draws cars there. Every position sample is sent with its timestamp;
+  the backend keeps the last 4 s per car, and a small page script keeps
+  one dot per car and plays the samples back 1 s behind live
+  (`MAP_DELAY_MS`) on F1's own timeline, following the replay's speed,
+  so cars move smoothly instead of jumping between updates. Cars without
   a live position fall back to the old gap-based placement. `timing_update`
   gains an optional `retired` flag (F1 `Retired`/`Stopped`); retired or
   off-track cars are removed from the map and left out of the simulation.

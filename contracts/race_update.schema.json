@@ -135,6 +135,18 @@
 
     "carPositions": {
       "type": "object",
+      "required": ["samples"],
+      "additionalProperties": false,
+      "properties": {
+        "samples": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/positionSample" }
+        }
+      }
+    },
+    "positionSample": {
+      "type": "object",
       "required": ["recorded_at", "cars"],
       "additionalProperties": false,
       "properties": {

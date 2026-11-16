@@ -365,6 +365,9 @@ struct BoardRow {
     /// F1 says the car is off track (e.g. in the garage): not drawn.
     #[serde(default)]
     on_track: Option<bool>,
+    /// Recent live places as [epoch ms, x, y], raw F1 coordinates.
+    #[serde(default)]
+    trail: Vec<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -598,12 +601,21 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
 
             if let (Some(x), Some(y)) = (r.x, r.y) {
                 let [x, y] = track.feed_point(x, y);
+                let trail = r
+                    .trail
+                    .iter()
+                    .map(|&[at, x, y]| {
+                        let [x, y] = track.feed_point(x, y);
+                        [at, x, y]
+                    })
+                    .collect();
                 return Some(TrackCar {
                     number: r.driver_number,
                     label,
                     x,
                     y,
                     role,
+                    trail,
                 });
             }
 
@@ -942,7 +954,8 @@ mod tests {
         let board = r#"{"type": "board", "lap": 20, "total_laps": 71,
             "board": [
               {"driver_number": 4, "code": "NOR", "position": 1,
-               "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true},
+               "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true,
+               "trail": [[1762708800000, -4400, 1800], [1762708800250, -4512, 1873]]},
               {"driver_number": 12, "code": "ANT", "position": 2,
                "gap_to_leader_ms": 1824, "x": 2000, "y": -300, "on_track": true},
               {"driver_number": 16, "code": "LEC", "position": 19,
@@ -960,6 +973,11 @@ mod tests {
             place(&view.cars_on_track[0]),
             track.feed_point(-4512.0, 1873.0)
         );
+        // NOR's trail comes through on the same axes, times unchanged.
+        let [at, x, y] = view.cars_on_track[0].trail[0];
+        assert_eq!(at, 1_762_708_800_000.0);
+        assert_eq!([x, y], track.feed_point(-4400.0, 1800.0));
+        assert!(view.cars_on_track[1].trail.is_empty());
         assert_eq!(
             place(&view.cars_on_track[1]),
             track.feed_point(2000.0, -300.0)

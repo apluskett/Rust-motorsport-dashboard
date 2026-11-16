@@ -262,10 +262,18 @@ new `type` it does not bump `v`.
   "seq": 1491,
   "sent_at": "2025-11-09T17:20:01.402Z",
   "payload": {
-    "recorded_at": "2025-11-09T17:20:01.150Z",
-    "cars": [
-      { "driver_number": 1, "x": -4512, "y": 1873, "on_track": true },
-      { "driver_number": 5, "x": 2093, "y": -655, "on_track": false }
+    "samples": [
+      {
+        "recorded_at": "2025-11-09T17:20:00.900Z",
+        "cars": [{ "driver_number": 1, "x": -4380, "y": 1795, "on_track": true }]
+      },
+      {
+        "recorded_at": "2025-11-09T17:20:01.150Z",
+        "cars": [
+          { "driver_number": 1, "x": -4512, "y": 1873, "on_track": true },
+          { "driver_number": 5, "x": 2093, "y": -655, "on_track": false }
+        ]
+      }
     ]
   }
 }
@@ -273,18 +281,22 @@ new `type` it does not bump `v`.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `recorded_at` | string | yes | F1's timestamp for the sample. |
-| `cars` | array | yes | At least one car. |
+| `samples` | array | yes | At least one, oldest first. |
+| `samples[].recorded_at` | string | yes | F1's timestamp for the sample. |
+| `samples[].cars` | array | yes | At least one car. |
 | `cars[].driver_number` | integer | yes | 0–199. Cars not in the session's roster are skipped. |
 | `cars[].x`, `cars[].y` | integer | yes | F1's own coordinates, decimetres, unrotated. |
 | `cars[].on_track` | boolean | yes | F1's `Status` is `OnTrack` (`OffTrack` = e.g. in the garage). |
 
 Comes from F1's compressed `Position.z` topic. One frame batches several
-samples a fraction of a second apart; ingestion sends only the newest.
-The link keeps a single slot for positions, so a newer one replaces any
-not yet sent and positions never crowd out timing data.
+samples a fraction of a second apart; all of them are sent, each with its
+timestamp, so the dashboard can play cars back on F1's real timeline
+(about a second behind live) instead of jumping from frame to frame.
+Samples wait in a short buffer in the link (newest 40 kept if the backend
+falls behind) and never crowd out timing data.
 
-The backend keeps only the latest position of each car. Positions are not
+The backend keeps each car's latest position plus the last few seconds of
+samples for that playback. Positions are not
 written to the database or snapshots, and they do not count as a change to
 the race (no new simulation run); they only move the cars on the
 dashboard's map. The track outline (`frontend/static/tracks/`) is built in

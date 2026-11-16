@@ -657,17 +657,32 @@ POSITION_FRAME = {
 }
 
 
-def test_car_positions_take_the_newest_sample_of_a_compressed_frame():
+def test_car_positions_send_every_sample_oldest_first():
     payload = shape_car_positions(compress(POSITION_FRAME))
     assert payload == {
-        "recorded_at": "2025-11-09T17:20:01.150Z",
-        "cars": [
-            {"driver_number": 1, "x": -4512, "y": 1873, "on_track": True},
-            {"driver_number": 4, "x": -3986, "y": 2210, "on_track": True},
-            {"driver_number": 5, "x": 2093, "y": -655, "on_track": False},
-        ],
+        "samples": [
+            {
+                "recorded_at": "2025-11-09T17:20:00.900Z",
+                "cars": [{"driver_number": 1, "x": 1, "y": 1, "on_track": True}],
+            },
+            {
+                "recorded_at": "2025-11-09T17:20:01.150Z",
+                "cars": [
+                    {"driver_number": 1, "x": -4512, "y": 1873, "on_track": True},
+                    {"driver_number": 4, "x": -3986, "y": 2210, "on_track": True},
+                    {"driver_number": 5, "x": 2093, "y": -655, "on_track": False},
+                ],
+            },
+        ]
     }
     assert_valid(envelope("car_positions", 4, payload, TS))
+
+
+def test_unusable_samples_are_skipped_not_fatal():
+    frame = {
+        "Position": [{"Timestamp": "bad", "Entries": {}}, *POSITION_FRAME["Position"]]
+    }
+    assert len(shape_car_positions(compress(frame))["samples"]) == 2
 
 
 @pytest.mark.parametrize(
