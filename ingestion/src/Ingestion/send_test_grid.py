@@ -14,7 +14,7 @@ import os
 
 import websockets
 
-BACKEND_WS_URL = os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest")
+BACKEND_WS_URL = os.environ.get("BACKEND_WS_URL", "ws://localhost:3000/ingest")
 
 # driver_number, code, full_name, team
 GRID = [

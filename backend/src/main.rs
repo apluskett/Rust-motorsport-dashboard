@@ -533,7 +533,7 @@ async fn main() {
         .route("/snapshots", post(api::snapshots::capture_handler))
         .with_state(state);
 
-    let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
+    let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
 
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await

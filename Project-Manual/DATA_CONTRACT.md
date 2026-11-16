@@ -17,7 +17,7 @@ server. This matches the "TCP WebSocket, JSON" label on the System
 Architecture diagram.
 
 ```
-ingestion (client)  ──ws://backend:3369/ingest──>  backend (server)
+ingestion (client)  ──ws://backend:3000/ingest──>  backend (server)
 ```
 
 **[decision] Why WebSocket and not HTTP POST per update.** Timing data
@@ -337,11 +337,9 @@ a backend that silently misreads a field it thinks it understands.
 
 ## Open questions
 
-**[open question]** The backend currently binds `0.0.0.0:3369`
-(`backend/src/main.rs`) while `docker/docker-compose.yml` sets
-`BIND_ADDR: 0.0.0.0:8080` and points ingestion at port 8080. One of
-these has to change before anything connects. This document assumes
-3369 until the group picks.
+**[resolved]** Ports: the backend binds `0.0.0.0:3000` (ingestion
+connects to `/ingest`, the frontend to `/ws`) and the dashboard
+frontend binds `0.0.0.0:3369`, matching `docker/docker-compose.yml`.
 
 **[open question]** `backend/Cargo.toml` has no `serde` or
 `serde_json`. Both are needed to implement this contract.

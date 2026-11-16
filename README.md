@@ -79,7 +79,7 @@ cp docker/.env.example docker/.env    # once; adjust ports or add an F1 account
 docker compose -f docker/docker-compose.yml up --build    # or: podman compose ...
 ```
 
-That starts the database, the backend (port 3369) and the live ingestion
+That starts the database, the backend (port 3000) and the live ingestion
 client. The frontend sits behind the `frontend` profile until its
 Dockerfile exists (`--profile frontend`). If something else already
 uses port 5432, set `POSTGRES_PORT` in `docker/.env`.
@@ -99,7 +99,7 @@ DATABASE_URL=postgres://msd:msd_dev_password@localhost:5432/motorsport cargo run
 # Live ingestion client (needs the backend). Records every frame to
 # captures/<date>.jsonl; CAPTURE=0 turns that off.
 cd ingestion
-BACKEND_WS_URL=ws://localhost:3369/ingest uv run python src/Ingestion/fastf1_client.py
+BACKEND_WS_URL=ws://localhost:3000/ingest uv run python src/Ingestion/fastf1_client.py
 
 # Frontend
 cd frontend && cargo run
@@ -129,7 +129,7 @@ uv run python src/Ingestion/replay.py archive 2025 "São Paulo Grand Prix" Race 
   chosen lap are sent without waiting.
 - `--speed 0` sends everything as fast as possible; `--download-only`
   saves without replaying; `--url` points at a backend other than
-  `ws://localhost:3369/ingest`.
+  `ws://localhost:3000/ingest`.
 - `captures/` is gitignored (each race is ~12 MB), so each machine
   downloads its own.
 - A healthy replay ends with a line like

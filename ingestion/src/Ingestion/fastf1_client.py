@@ -349,7 +349,7 @@ def main():
     global capture, link, pipeline
     if os.environ.get("CAPTURE", "1") != "0":
         capture = CaptureWriter(os.environ.get("CAPTURE_DIR", "captures"))
-    backend_url = os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest")
+    backend_url = os.environ.get("BACKEND_WS_URL", "ws://localhost:3000/ingest")
     if backend_url:
         link = BackendLink(backend_url)
         link.start()
