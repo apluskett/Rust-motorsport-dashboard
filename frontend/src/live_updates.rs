@@ -51,6 +51,19 @@ pub fn race_info_update(view: &DashboardView) -> Markup {
     )
 }
 
+// Both strategy recommendation panels, rebuilt from the latest comparison
+pub fn recs_update(view: &DashboardView) -> Markup {
+    PreEscaped(
+        [
+            panels::offensive_recs(&view.offensive),
+            panels::defensive_recs(&view.defensive),
+        ]
+        .into_iter()
+        .map(out_of_band)
+        .collect(),
+    )
+}
+
 // Combine every live panel into one WebSocket HTML message
 pub fn dashboard_update(view: &DashboardView) -> Markup {
     let predictions = probability_update(
@@ -60,13 +73,15 @@ pub fn dashboard_update(view: &DashboardView) -> Markup {
     );
     let track_map = car_feed_update(view);
     let race_info = race_info_update(view);
+    let recs = recs_update(view);
 
     // Send all panels together so htmx updates them at once
     PreEscaped(format!(
-        "{}{}{}",
+        "{}{}{}{}",
         predictions.into_string(),
         track_map.into_string(),
-        race_info.into_string()
+        race_info.into_string(),
+        recs.into_string()
     ))
 }
 
@@ -146,7 +161,7 @@ mod tests {
         ] {
             assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
         }
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
     }
 
     // Check the header stats carry the new lap, not the page-load one

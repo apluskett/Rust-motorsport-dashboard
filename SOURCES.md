@@ -311,3 +311,32 @@ the format and the explanation requirement.
   `frontend/src/bridge.rs`, `view.rs`, `live_updates.rs`,
   `templates/predictions.rs`, `templates/layout.rs` and `dashboard.css`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/34)>
+
+## backend/src/strategy.rs
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Runs the Monte Carlo engine once per candidate strategy
+  for the focus driver (stay out, pit now on hard, pit now on medium, leave
+  the stop to the engine) and reports what each is worth. Fields match the
+  `strategy_options` table columns
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
+
+## frontend/src/bridge.rs — recommendation panels
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Turns the strategy comparison into the offensive and
+  defensive panel text. Offensive is the best option measured against
+  leaving the stop to the engine; defensive names the costliest option, so
+  the two panels say different things. Confidence is that line's own win
+  probability, not a separate model output
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
+
+## PR #35 review fixes — strategy candidates, runner wiring, panel ties
+- **Source:** Claude, at Alex's request
+- **What it's for:** `backend/src/simulation/runner.rs`: board records carry
+  the latest strategy comparison (they sent an empty list every 250 ms, so
+  the panels kept resetting to "pending"), and the runner passes the focus
+  car's stops made into the comparison. `backend/src/strategy.rs`: drops
+  "Stay out" and same-compound "Pit now" for a car that still owes its
+  two-compound stop, and drops "Stay out" when it would be identical to the
+  engine's own plan. `frontend/src/bridge.rs`: ties (< 0.05 places) read as
+  "hold" / "about the same" instead of "gains 0.0 places"
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>

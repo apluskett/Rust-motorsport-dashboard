@@ -341,6 +341,88 @@ struct Record {
 
     /// On a `board` record: why there are no predictions.
     paused: Option<String>,
+
+    /// What each candidate strategy is worth for our car. Absent on a
+    /// board record and on older backends.
+    #[serde(default)]
+    strategy: Vec<StrategyRow>,
+}
+
+/// One row of the backend's strategy comparison, sorted best first.
+#[derive(Debug, Deserialize)]
+struct StrategyRow {
+    label: String,
+    expected_position: f64,
+    win_probability: f64,
+}
+
+/// Turns the comparison into the two recommendation panels.
+///
+/// Offensive is the best option measured against leaving the stop to the
+/// engine's own timing; defensive names the option that costs the most, so
+/// the panel says what to avoid rather than repeating the same call twice.
+/// Each confidence is that line's own win probability, not a separate
+/// model output.
+fn recommendations(record: &Record) -> (Recommendation, Recommendation) {
+    let options = &record.strategy;
+
+    let (Some(best), Some(worst)) = (options.first(), options.last()) else {
+        return (Recommendation::pending(), Recommendation::pending());
+    };
+
+    let baseline = options
+        .iter()
+        .find(|option| option.label == "Pit when tyres are done")
+        .unwrap_or(worst);
+
+    let pct = |p: f64| Some((p * 100.0).round().clamp(0.0, 100.0) as u8);
+
+    // Compare the numbers, not the labels: a gain this small is a tie, and
+    // a tie means the current plan is as good as anything tested.
+    let gain = baseline.expected_position - best.expected_position;
+    let offensive = if best.label == baseline.label || gain < 0.05 {
+        Recommendation {
+            text: format!(
+                "Hold the current plan. Nothing tested beats {}.",
+                baseline.label.to_lowercase()
+            ),
+            confidence_pct: pct(best.win_probability),
+        }
+    } else {
+        Recommendation {
+            text: format!(
+                "{} gains {:.1} places over {}.",
+                best.label,
+                gain,
+                baseline.label.to_lowercase()
+            ),
+            confidence_pct: pct(best.win_probability),
+        }
+    };
+
+    let defensive = if options.len() < 2 || worst.label == best.label {
+        Recommendation {
+            text: "Only one strategy tested; nothing to compare against.".into(),
+            confidence_pct: None,
+        }
+    } else if worst.expected_position - best.expected_position < 0.05 {
+        Recommendation {
+            text: "Every option tested finishes about the same.".into(),
+            confidence_pct: None,
+        }
+    } else {
+        Recommendation {
+            text: format!(
+                "Avoid {}: {:.1} places worse than {}.",
+                worst.label.to_lowercase(),
+                worst.expected_position - best.expected_position,
+                best.label.to_lowercase()
+            ),
+            confidence_pct: pct(worst.win_probability),
+        }
+    };
+
+    (offensive, defensive)
 }
 
 #[derive(Debug, Deserialize)]
@@ -481,6 +563,10 @@ fn to_view(record: &Record) -> DashboardView {
     view.cars_on_track = cars_on_track(record, view.track);
     view.tower = tower(record);
     view.sectors = sector_times(record);
+
+    let (offensive, defensive) = recommendations(record);
+    view.offensive = offensive;
+    view.defensive = defensive;
 
     let position_of = |n: u32| {
         record
@@ -1040,7 +1126,7 @@ mod tests {
                       "outcome": null}}"#;
 
         let html = render(board).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
         assert!(html.contains("3 / 71"));
         assert!(html.contains("Safety car"));
         assert!(html.contains("Paused under the safety car"));
@@ -1053,7 +1139,7 @@ mod tests {
     #[test]
     fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
         assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"car-feed\""));

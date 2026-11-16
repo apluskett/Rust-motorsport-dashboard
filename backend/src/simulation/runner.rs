@@ -36,6 +36,7 @@ use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
 use crate::race_state::state::FlagState;
+use crate::strategy::{self, StrategyOption};
 
 const MODEL_VERSION: &str = "tyre-model-v1";
 
@@ -169,6 +170,10 @@ pub struct PredictionRecord {
     /// Sorted by expected finishing position.
     pub predictions: Vec<DriverOutcome>,
     pub focus: Option<Focus>,
+    /// What each candidate strategy is worth for the focus driver. Empty
+    /// when there is no focus driver, or when the comparison failed.
+    #[serde(default)]
+    pub strategy: Vec<StrategyOption>,
 }
 
 /// Everything a run needs, copied out from under the lock.
@@ -369,6 +374,7 @@ pub fn board_record(
         excluded: ran.map_or_else(Vec::new, |r| r.excluded.clone()),
         predictions: ran.map_or_else(Vec::new, |r| r.predictions.clone()),
         focus,
+        strategy: ran.map_or_else(Vec::new, |r| r.strategy.clone()),
     }
 }
 
@@ -392,6 +398,27 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
         .focus_driver
         .and_then(|n| focus_view(&inputs.board, Some(&result.drivers), n));
 
+    // Same grid, same config, our car's strategy varied. Costs one more
+    // simulation per candidate, which at ~25ms a run is well inside the
+    // delivery budget.
+    let strategy = match settings.focus_driver {
+        Some(driver) => {
+            let stops_made = inputs
+                .drivers
+                .iter()
+                .find(|d| d.driver_number == driver)
+                .map_or(0, |d| d.pit_stops);
+            match strategy::compare(&plan.grid, &config, driver, stops_made) {
+                Ok(options) => options,
+                Err(error) => {
+                    eprintln!("Strategy comparison skipped: {error}");
+                    Vec::new()
+                }
+            }
+        }
+        None => Vec::new(),
+    };
+
     Ok(PredictionRecord {
         kind: "prediction",
         paused: None,
@@ -412,6 +439,7 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
         excluded: plan.excluded,
         predictions: result.drivers,
         focus,
+        strategy,
     })
 }
 
