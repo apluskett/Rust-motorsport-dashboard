@@ -372,6 +372,23 @@ def test_archive_lines_use_heartbeat_for_real_utc():
     assert lines[1]["msg"][2] == "2025-11-09T16:00:05.000Z"
 
 
+def test_compressed_topics_stay_compressed_and_replay_safely():
+    streams = {
+        "LapCount": '00:00:05.000{"CurrentLap": 1}\r\n',
+        "Position.z": '00:00:03.000"7ZK9CsIwEIBfJdzcIXdJ2zRbB0EQHHR1KVowYH9o"\r\n',
+    }
+    lines = archive_lines(2025, streams, ["LapCount", "Position.z"])
+    assert [line["msg"][0] for line in lines] == ["Position.z", "LapCount"]
+    assert lines[0]["msg"][1] == "7ZK9CsIwEIBfJdzcIXdJ2zRbB0EQHHR1KVowYH9o"
+    # Default topics leave the .z stream out, as before.
+    assert [line["msg"][0] for line in archive_lines(2025, streams)] == ["LapCount"]
+    # The pipeline passes over a .z frame without shaping or failing.
+    sink = RecordingSink()
+    pipeline = Pipeline(sink)
+    pipeline.frame("Position.z", lines[0]["msg"][1])
+    assert sink.updates == []
+
+
 def test_archive_lines_without_heartbeat_fall_back():
     lines = archive_lines(2025, {"LapCount": '00:00:05.000{"CurrentLap": 1}\r\n'})
     assert lines[0]["recv"] == "2025-01-01T00:00:05+00:00"

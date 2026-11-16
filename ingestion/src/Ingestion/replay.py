@@ -51,6 +51,22 @@ ARCHIVE_TOPICS = (
     # Not shaped yet; downloaded so captures have it for the dashboard later.
     "RaceControlMessages",
 )
+# --all-topics adds the rest of what the live client subscribes to
+# (fastf1_client.TOPICS), so a download matches a live capture. These are
+# optional: one the archive doesn't have is skipped with a warning. The .z
+# topics (car telemetry, car positions on track) stay compressed, exactly as
+# F1 sends them, like a live capture; the pipeline passes over them.
+EXTRA_TOPICS = (
+    "Heartbeat",
+    "SessionData",
+    "ExtrapolatedClock",
+    "TeamRadio",
+    "TimingStats",
+    "WeatherData",
+    "TopThree",
+    "CarData.z",
+    "Position.z",
+)
 HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
 
 Frame = tuple[datetime, str, dict]  # (when, "feed" | "snapshot", line)
@@ -108,8 +124,9 @@ def find_session_path(
     )
 
 
-def parse_stream(text: str) -> Iterator[tuple[timedelta, dict]]:
-    """An archive .jsonStream: one 'HH:MM:SS.mmm{json}' per line."""
+def parse_stream(text: str) -> Iterator[tuple[timedelta, dict | str]]:
+    """An archive .jsonStream: one 'HH:MM:SS.mmm{json}' per line. Payloads
+    are objects, except .z topics: a JSON string of compressed data."""
     for line in text.splitlines():
         if len(line) < 13:
             continue
@@ -120,7 +137,7 @@ def parse_stream(text: str) -> Iterator[tuple[timedelta, dict]]:
             payload = json.loads(body)
         except ValueError:
             continue
-        if isinstance(payload, dict):
+        if isinstance(payload, (dict, str)):
             yield offset, payload
 
 
@@ -132,13 +149,15 @@ def stream_anchor(heartbeat: str) -> datetime | None:
     """
     for offset, payload in parse_stream(heartbeat):
         try:
-            return parse_utc(payload["Utc"]) - offset
+            return parse_utc(payload["Utc"]) - offset  # type: ignore[index]
         except (KeyError, TypeError, ValueError):
             continue
     return None
 
 
-def archive_lines(year: int, streams: dict[str, str]) -> list[dict]:
+def archive_lines(
+    year: int, streams: dict[str, str], topics: Iterable[str] = ARCHIVE_TOPICS
+) -> list[dict]:
     """Archive .jsonStream texts (by topic) as capture lines in time order.
 
     With a usable Heartbeat stream, recv and the frame timestamp are real UTC,
@@ -149,7 +168,7 @@ def archive_lines(year: int, streams: dict[str, str]) -> list[dict]:
     if anchor is None:
         logger.warning("No Heartbeat in the archive; timestamps won't be real UTC")
     frames: list[tuple[timedelta, str, dict]] = []
-    for topic in ARCHIVE_TOPICS:
+    for topic in topics:
         frames.extend(
             (offset, topic, payload)
             for offset, payload in parse_stream(streams.get(topic, ""))
@@ -166,19 +185,30 @@ def archive_lines(year: int, streams: dict[str, str]) -> list[dict]:
     return lines
 
 
-def download_archive(year: int, event: str, name: str) -> list[dict]:
-    """A session from the archive, as capture-format lines in time order."""
+def download_archive(
+    year: int, event: str, name: str, all_topics: bool = False
+) -> list[dict]:
+    """A session from the archive, as capture-format lines in time order.
+    all_topics also fetches EXTRA_TOPICS, skipping any the archive lacks."""
     session = _authed_session()
     path = find_session_path(session, year, event, name)
     logger.info(f"Downloading {path}")
     streams = {
         topic: _get(session, f"{path}{topic}.jsonStream") for topic in ARCHIVE_TOPICS
     }
-    try:  # optional: only used to make timestamps real
-        streams["Heartbeat"] = _get(session, f"{path}Heartbeat.jsonStream")
-    except requests.RequestException as e:
-        logger.warning(f"Heartbeat stream unavailable: {e}")
-    return archive_lines(year, streams)
+    topics = list(ARCHIVE_TOPICS)
+    # Heartbeat is always tried: it makes timestamps real UTC.
+    optional = EXTRA_TOPICS if all_topics else ("Heartbeat",)
+    for topic in optional:
+        try:
+            streams[topic] = _get(session, f"{path}{topic}.jsonStream")
+        except requests.RequestException as e:
+            logger.warning(f"{topic} stream unavailable: {e}")
+            continue
+        logger.info(f"Downloaded {topic} ({len(streams[topic]) // 1024} KB)")
+        if all_topics:
+            topics.append(topic)
+    return archive_lines(year, streams, topics)
 
 
 def save_capture(lines: Iterable[dict], path: str | Path) -> None:
@@ -262,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("session", help='e.g. Race, Qualifying, "Practice 1"')
     a.add_argument("--save", help="also write the download to this capture file")
     a.add_argument("--download-only", action="store_true")
+    a.add_argument(
+        "--all-topics",
+        action="store_true",
+        help="also download every other feed the live client subscribes to, "
+        "including car positions (Position.z) and telemetry (CarData.z)",
+    )
     for p in (f, a):
         p.add_argument(
             "--speed", type=float, default=10.0, help="1 = real time, 0 = no waiting"
@@ -285,7 +321,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.source == "archive":
-        lines: Iterable[dict] = download_archive(args.year, args.event, args.session)
+        lines: Iterable[dict] = download_archive(
+            args.year, args.event, args.session, all_topics=args.all_topics
+        )
         if args.save:
             save_capture(lines, args.save)
             logger.info(f"Saved {len(lines)} frames to {args.save}")

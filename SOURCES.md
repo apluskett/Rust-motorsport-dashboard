@@ -214,3 +214,16 @@ the format and the explanation requirement.
   never attached. Board records still go to `/ws` only, not the
   predictions file or database. Touches `backend/src/simulation/runner.rs`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/29)>
+
+## Full-feed archive downloads (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** `replay.py archive --all-topics` also downloads
+  every other feed the live client subscribes to, including car positions
+  on track (`Position.z`) and car telemetry (`CarData.z`), so a
+  downloaded race matches a live capture and has the data a moving track
+  map needs. Compressed `.z` payloads stay compressed, as in a live
+  capture; the pipeline already passes over them. Extra feeds the archive
+  lacks are skipped with a warning. The default download is unchanged.
+  Touches `ingestion/src/Ingestion/replay.py` and
+  `ingestion_tests/test_backend_link.py`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/30)>
