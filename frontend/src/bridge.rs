@@ -337,6 +337,9 @@ struct Record {
     predictions: Vec<Outcome>,
 
     focus: Option<Focus>,
+
+    /// On a `board` record: why there are no predictions.
+    paused: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -376,7 +379,8 @@ struct Neighbour {
 }
 
 /// A backend message as dashboard HTML; `None` for anything that isn't a
-/// prediction (the backend's `hello`) or doesn't parse.
+/// prediction or a board (the backend's `hello`) or doesn't parse. A board
+/// is the live race with no simulation (e.g. under a safety car).
 pub fn render(json: &str) -> Option<String> {
     let record: Record = match serde_json::from_str(json) {
         Ok(record) => record,
@@ -387,7 +391,7 @@ pub fn render(json: &str) -> Option<String> {
         }
     };
 
-    if record.kind != "prediction" {
+    if record.kind != "prediction" && record.kind != "board" {
         return None;
     }
 
@@ -417,6 +421,7 @@ fn blank_view() -> DashboardView {
         offensive: Recommendation::pending(),
         defensive: Recommendation::pending(),
         predictions: Vec::new(),
+        predictions_note: None,
         selected_snapshot: None,
         ..DashboardView::sample()
     }
@@ -438,6 +443,7 @@ fn to_view(record: &Record) -> DashboardView {
         })
         .and_then(tyres);
     view.predictions = place_predictions(record);
+    view.predictions_note = record.paused.clone();
     view.cars_on_track = cars_on_track(record);
 
     let position_of = |n: u32| {
@@ -795,6 +801,33 @@ mod tests {
     fn hello_and_garbage_render_nothing() {
         assert_eq!(render(r#"{"type":"hello","v":1}"#), None);
         assert_eq!(render("not json"), None);
+    }
+
+    #[test]
+    fn board_under_safety_car_updates_the_dashboard_and_says_why() {
+        let board = r#"{"type": "board", "lap": 3, "total_laps": 71,
+            "track_status": "safety_car", "session_type": "R",
+            "paused": "Paused under the safety car: laps behind it aren't race pace.",
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1,
+               "gap_to_leader_ms": 0, "last_lap_time_ms": 110000,
+               "compound": "MEDIUM", "tyre_age_laps": 3, "pit_stops": 0},
+              {"driver_number": 12, "code": "ANT", "position": 2,
+               "gap_to_leader_ms": 900, "last_lap_time_ms": 110400}],
+            "predictions": [],
+            "focus": {"driver_number": 4, "position": 1, "ahead": null,
+                      "behind": {"driver_number": 12, "gap_ms": 900},
+                      "outcome": null}}"#;
+
+        let html = render(board).unwrap();
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+        assert!(html.contains("3 / 71"));
+        assert!(html.contains("Safety car"));
+        assert!(html.contains("Paused under the safety car"));
+        assert!(!html.contains("Waiting for simulation"));
+        // Live board still drives the map and the focus car's panels.
+        assert!(html.contains("NOR") && html.contains("ANT"));
+        assert!(html.contains("MEDIUM · 3 laps · 0 stops"));
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub struct DashboardView {
     pub offensive: Recommendation,
     pub defensive: Recommendation,
     pub predictions: Vec<PlacePrediction>,
+    /// Why there are no predictions right now, shown in their place.
+    pub predictions_note: Option<String>,
     /// Snapshot windows offered in the footer, in seconds.
     pub snapshot_windows: Vec<u32>,
     /// The window last captured, shown pressed. `None` until one is.
@@ -183,6 +185,7 @@ impl DashboardView {
                     probability_pct: 9.0,
                 },
             ],
+            predictions_note: None,
             snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
             selected_snapshot: Some(15),
             ws_url: None,
