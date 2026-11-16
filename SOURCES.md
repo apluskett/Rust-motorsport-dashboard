@@ -274,3 +274,16 @@ the format and the explanation requirement.
   `main.rs`, `dashboard.css`). The offensive/defensive recommendation
   panels are left to their owner (Zack, Sprint 6)
 - **PR:** <(TBD)>
+
+## Driver codes in place predictions + sector panel notes (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** Place predictions showed "Car 1"; each row now shows
+  the driver code with the car number beside it ("VER 1"), looked up from
+  the live board (the car number alone if the roster has no code). The
+  sector-times panel explains its empty S1 and lap cells on the opening
+  lap (F1 doesn't time them from a standing start), and while the track is
+  neutralised it mutes the latest times and tags them SC / VSC / RED, since
+  they aren't race pace. Touches `frontend/src/bridge.rs`, `view.rs`,
+  `live_updates.rs`, `templates/predictions.rs`, `templates/panels.rs` and
+  `dashboard.css`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/32)>

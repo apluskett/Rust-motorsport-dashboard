@@ -84,12 +84,14 @@ mod tests {
         let predictions = vec![PlacePrediction {
             position: 1,
             car_number: 27,
+            label: "HUL".into(),
             probability_pct: 72.0,
         }];
 
         let html = probability_update(&predictions, None).into_string();
 
         assert!(html.contains("72%"));
+        assert!(html.contains("HUL <span class=\"num\">27</span>"));
         assert!(html.contains("P1"));
         assert!(html.contains("hx-swap-oob=\"true\""));
     }

@@ -74,6 +74,11 @@ pub struct SectorTimes {
     pub car: String,
     /// S1, S2, S3, then the lap.
     pub cells: Vec<SectorCell>,
+    /// The flag ("SC", "VSC", "RED") when the field is neutralised: the
+    /// latest times aren't race pace, so they're shown muted and tagged.
+    pub neutralised: Option<&'static str>,
+    /// Why cells are empty, e.g. no S1 or lap time on the opening lap.
+    pub note: Option<&'static str>,
 }
 
 pub struct SectorCell {
@@ -167,6 +172,8 @@ impl Recommendation {
 pub struct PlacePrediction {
     pub position: u32,
     pub car_number: u32,
+    /// Driver code, e.g. "VER"; the car number when the roster has none.
+    pub label: String,
     /// 0–100.
     pub probability_pct: f64,
 }
@@ -223,6 +230,8 @@ impl DashboardView {
                     best_mark: TimeMark::None,
                 })
                 .collect(),
+                neutralised: None,
+                note: None,
             }),
             track: track::interlagos(),
             cars_on_track: [
@@ -256,21 +265,25 @@ impl DashboardView {
                 PlacePrediction {
                     position: 3,
                     car_number: 27,
+                    label: "HUL".into(),
                     probability_pct: 41.0,
                 },
                 PlacePrediction {
                     position: 4,
                     car_number: 27,
+                    label: "HUL".into(),
                     probability_pct: 27.0,
                 },
                 PlacePrediction {
                     position: 5,
                     car_number: 27,
+                    label: "HUL".into(),
                     probability_pct: 18.0,
                 },
                 PlacePrediction {
                     position: 6,
                     car_number: 27,
+                    label: "HUL".into(),
                     probability_pct: 9.0,
                 },
             ],
