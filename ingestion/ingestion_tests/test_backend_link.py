@@ -4,7 +4,7 @@ import pytest
 from backend_link import BackendLink
 from pipeline import Pipeline
 from replay import archive_lines, parse_stream, replay
-from test_shaping import VALIDATOR, session_snapshot
+from test_shaping import POSITION_FRAME, VALIDATOR, compress, session_snapshot
 
 SESSION = {
     "season": 2025,
@@ -453,3 +453,55 @@ def test_pipeline_sends_track_status_only_when_it_changes():
     ]
     assert sink.track[0]["status"] == "green"
     assert p.stats["shape_errors"] == 1
+
+
+def positions(x):
+    return {
+        "recorded_at": "2025-11-09T17:20:01.150Z",
+        "cars": [{"driver_number": 1, "x": x, "y": 0, "on_track": True}],
+    }
+
+
+def test_only_the_newest_unsent_positions_go_out():
+    sock = None
+
+    def factory(link):
+        nonlocal sock
+
+        def stop_after_positions(s):
+            if s._last["type"] == "car_positions":
+                s.link._stop.set()
+
+        sock = FakeSocket(link, script=stop_after_positions)
+        return sock
+
+    link = make_link([factory])
+    link.set_session(SESSION)
+    for x in (1, 2, 3):
+        link.submit_positions(positions(x))
+    link.run(max_connections=1)
+
+    sent = [m for m in sock.sent if m["type"] == "car_positions"]
+    assert [m["payload"]["cars"][0]["x"] for m in sent] == [3]
+    assert link.stats["positions_superseded"] == 2
+    assert sock.sent[0]["type"] == "session_start"
+
+
+def test_positions_before_a_session_are_dropped():
+    link = make_link([])
+    link.submit_positions(positions(1))
+    assert link._positions is None
+
+
+def test_pipeline_sends_positions_only_once_the_session_started():
+    sink = RecordingSink()
+    sink.positions = []
+    sink.submit_positions = sink.positions.append
+    p = Pipeline(sink)
+    p.frame("Position.z", compress(POSITION_FRAME))
+    assert sink.positions == []
+    p.snapshot(session_snapshot())
+    p.frame("Position.z", compress(POSITION_FRAME))
+    assert [c["driver_number"] for c in sink.positions[0]["cars"]] == [1, 4, 5]
+    p.frame("Position.z", "garbage")
+    assert len(sink.positions) == 1 and p.stats["shape_errors"] == 1

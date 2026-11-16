@@ -9,7 +9,7 @@ mod snapshots;
 
 use crate::app::AppState;
 use crate::race_state::live::LiveError;
-use crate::race_state::state::{RaceMessage, RaceState, SessionStart, TrackStatus};
+use crate::race_state::state::{CarPositions, RaceMessage, RaceState, SessionStart, TrackStatus};
 use crate::snapshots::EntryKind;
 
 use axum::{
@@ -183,7 +183,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             let mut live = state.live.write().await;
                             let result = live.apply_timing(&race_state);
                             if result.is_ok() {
-                                state.sim_trigger.send_replace(live.version);
+                                state.race_changed(live.version);
                             }
                             result
                         };
@@ -390,7 +390,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         {
                             let mut live = state.live.write().await;
                             live.apply_session(new_session_id, &start);
-                            state.sim_trigger.send_replace(live.version);
+                            state.race_changed(live.version);
                         }
                         println!(
                             "Started session {} with {} drivers",
@@ -431,7 +431,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             let mut live = state.live.write().await;
                             let result = live.apply_track_status(&status);
                             if result.is_ok() {
-                                state.sim_trigger.send_replace(live.version);
+                                state.race_changed(live.version);
                             }
                             result
                         };
@@ -452,6 +452,43 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             "Track status: {:?} at {}",
                             status.status, status.recorded_at
                         );
+                    }
+
+                    "car_positions" => {
+                        // Positions only mean something once there are cars.
+                        if session_id.is_none() {
+                            if !send_response(
+                                &mut socket,
+                                RaceResponse::nack(seq, "session_not_started"),
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                        let positions =
+                            match serde_json::from_value::<CarPositions>(message.payload) {
+                                Ok(positions) => positions,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Malformed car_positions payload for seq {seq}: {error}"
+                                    );
+                                    if !send_response(
+                                        &mut socket,
+                                        RaceResponse::nack(seq, "malformed"),
+                                    )
+                                    .await
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+                        // Not persisted or snapshotted: several a second, and
+                        // they only move dots on the map.
+                        state.live.write().await.apply_positions(&positions);
+                        state.board_changed();
                     }
 
                     "heartbeat" => {}

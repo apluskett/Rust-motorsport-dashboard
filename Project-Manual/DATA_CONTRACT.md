@@ -58,7 +58,7 @@ Every message is a JSON object with a `type` discriminator:
 | Field | Type | Notes |
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
-| `type` | string | `session_start`, `timing_update`, `track_status`, or `heartbeat`. |
+| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, or `heartbeat`. |
 | `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
@@ -175,6 +175,12 @@ The high-volume message. One per timing observation for one driver.
 | `tyre_age_laps` | integer \| null | yes | `tyre_age_laps` |
 | `pit_in` | boolean | yes | `pit_in` |
 | `pit_out` | boolean | yes | `pit_out` |
+| `retired` | boolean | no | live race state only (not stored) |
+
+`retired` was added after v1, so it is optional and absent means `false`.
+It is `true` once F1's `TimingData` marks the car `Retired` or `Stopped`:
+the car is out of the race even though it keeps a classified position.
+The backend leaves a retired car out of the simulation and off the map.
 
 **[decision] Durations are integer milliseconds, never floats.** FastF1
 hands back `timedelta` objects, and the obvious move is to emit seconds
@@ -243,6 +249,47 @@ text. `TrackStatus` is one code for the whole track, sent only on a
 change, which is exactly the question the simulator asks: was the field
 racing during this lap? Race control can feed a message ticker on the
 dashboard later without changing this message.
+
+### `car_positions`
+
+Where every car is on track, a few times a second. Added after v1; as a
+new `type` it does not bump `v`.
+
+```json
+{
+  "v": 1,
+  "type": "car_positions",
+  "seq": 1491,
+  "sent_at": "2025-11-09T17:20:01.402Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:20:01.150Z",
+    "cars": [
+      { "driver_number": 1, "x": -4512, "y": 1873, "on_track": true },
+      { "driver_number": 5, "x": 2093, "y": -655, "on_track": false }
+    ]
+  }
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `recorded_at` | string | yes | F1's timestamp for the sample. |
+| `cars` | array | yes | At least one car. |
+| `cars[].driver_number` | integer | yes | 0–199. Cars not in the session's roster are skipped. |
+| `cars[].x`, `cars[].y` | integer | yes | F1's own coordinates, decimetres, unrotated. |
+| `cars[].on_track` | boolean | yes | F1's `Status` is `OnTrack` (`OffTrack` = e.g. in the garage). |
+
+Comes from F1's compressed `Position.z` topic. One frame batches several
+samples a fraction of a second apart; ingestion sends only the newest.
+The link keeps a single slot for positions, so a newer one replaces any
+not yet sent and positions never crowd out timing data.
+
+The backend keeps only the latest position of each car. Positions are not
+written to the database or snapshots, and they do not count as a change to
+the race (no new simulation run); they only move the cars on the
+dashboard's map. The track outline (`frontend/static/tracks/`) is built in
+the same coordinate system, so the frontend rotates and flips each point
+the same way the outline was and the car lands on the track.
 
 ### `heartbeat`
 

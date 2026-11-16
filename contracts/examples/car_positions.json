@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "type": "car_positions",
+  "seq": 1491,
+  "sent_at": "2025-11-09T17:20:01.402Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:20:01.150Z",
+    "cars": [
+      {
+        "driver_number": 1,
+        "x": -4512,
+        "y": 1873,
+        "on_track": true
+      },
+      {
+        "driver_number": 4,
+        "x": -3986,
+        "y": 2210,
+        "on_track": true
+      },
+      {
+        "driver_number": 5,
+        "x": 2093,
+        "y": -655,
+        "on_track": false
+      }
+    ]
+  }
+}

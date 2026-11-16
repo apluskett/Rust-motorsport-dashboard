@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use chrono::DateTime;
 
-use super::state::{FlagState, RaceState, SessionStart, TrackStatus};
+use super::state::{CarPosition, CarPositions, FlagState, RaceState, SessionStart, TrackStatus};
 
 /// Clean laps kept per driver for estimating pace.
 const RECENT_LAPS: usize = 5;
@@ -61,6 +61,8 @@ pub struct DriverLive {
     pub neutralised_laps: u32,
     /// Times this car entered the pit lane this session.
     pub pit_stops: u32,
+    /// Out of the race (F1's Retired or Stopped).
+    pub retired: bool,
     pub recorded_at: String,
     /// The lap in progress included a pit entry or exit.
     lap_touched_pit: bool,
@@ -96,6 +98,8 @@ pub struct LiveRace {
     /// Flag changes this session as (epoch ms, state), in time order. Each
     /// state lasts until the next change; before the first, green.
     pub flags: Vec<(i64, FlagState)>,
+    /// Newest place on track of each car, from `car_positions`.
+    pub positions: BTreeMap<u32, CarPosition>,
 }
 
 impl LiveRace {
@@ -107,6 +111,7 @@ impl LiveRace {
     pub fn apply_session(&mut self, session_id: i64, start: &SessionStart) {
         if self.session_id != Some(session_id) {
             self.drivers.clear();
+            self.positions.clear();
             self.race_started = false;
             self.flags.clear();
         }
@@ -148,6 +153,21 @@ impl LiveRace {
         self.flags.insert(index, change);
         self.version += 1;
         Ok(())
+    }
+
+    /// Store the newest car positions. Cars not in the roster are skipped,
+    /// not an error: the map just has nothing to draw for them. Positions
+    /// don't change the race (no version bump), so they never cause a new
+    /// simulation run; they only move dots on the map.
+    pub fn apply_positions(&mut self, update: &CarPositions) -> usize {
+        let mut stored = 0;
+        for car in &update.cars {
+            if self.roster.contains_key(&car.driver_number) {
+                self.positions.insert(car.driver_number, *car);
+                stored += 1;
+            }
+        }
+        stored
     }
 
     /// The flag state now: the latest change, or green before any.
@@ -198,6 +218,7 @@ impl LiveRace {
         car.tyre_age_laps = update.tyre_age_laps;
         car.pit_in = update.pit_in;
         car.pit_out = update.pit_out;
+        car.retired = update.retired;
         car.recorded_at = update.recorded_at.clone();
 
         if let Some(sector) = update.sector {
@@ -284,6 +305,7 @@ mod tests {
             tyre_age_laps: Some(10),
             pit_in: false,
             pit_out: false,
+            retired: false,
         }
     }
 
@@ -538,6 +560,47 @@ mod tests {
         race.apply_session(2, &start(Some(71)));
         assert!(race.flags.is_empty());
         assert_eq!(race.flag(), FlagState::Green);
+    }
+
+    #[test]
+    fn positions_are_stored_for_known_cars_without_a_new_version() {
+        let mut race = race();
+        let before = race.version;
+        let stored = race.apply_positions(&CarPositions {
+            recorded_at: "2025-11-09T17:20:01.150Z".into(),
+            cars: vec![
+                CarPosition {
+                    driver_number: 44,
+                    x: 10,
+                    y: -20,
+                    on_track: true,
+                },
+                CarPosition {
+                    driver_number: 99,
+                    x: 0,
+                    y: 0,
+                    on_track: true,
+                },
+            ],
+        });
+        assert_eq!(stored, 1);
+        assert_eq!(race.positions[&44].x, 10);
+        assert!(!race.positions.contains_key(&99));
+        assert_eq!(race.version, before);
+
+        race.apply_session(8, &start(Some(71)));
+        assert!(race.positions.is_empty());
+    }
+
+    #[test]
+    fn a_retired_car_is_marked() {
+        let mut race = race();
+        race.apply_timing(&RaceState {
+            retired: true,
+            ..update(44)
+        })
+        .unwrap();
+        assert!(race.drivers[&44].retired);
     }
 
     #[test]

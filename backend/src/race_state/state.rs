@@ -15,6 +15,10 @@ pub struct RaceState {
     pub tyre_age_laps: Option<u32>,
     pub pit_in: bool,
     pub pit_out: bool,
+    /// Out of the race (F1's Retired or Stopped). Optional in the contract
+    /// (added after v1), so absent means still racing.
+    #[serde(default)]
+    pub retired: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -35,6 +39,25 @@ pub struct RaceMessage {
 pub struct TrackStatus {
     pub recorded_at: String,
     pub status: FlagState,
+}
+
+/// Every car's place on track, from a `car_positions` message. X/Y are F1's
+/// own coordinates (decimetres). See DATA_CONTRACT.md.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarPositions {
+    pub recorded_at: String,
+    pub cars: Vec<CarPosition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarPosition {
+    pub driver_number: u32,
+    pub x: i64,
+    pub y: i64,
+    /// False when F1 says the car is off track (e.g. in the garage).
+    pub on_track: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -124,6 +147,32 @@ mod tests {
         assert_eq!(state.lap_number, Some(32));
         assert_eq!(state.position, Some(4));
         assert_eq!(state.lap_time_ms, None);
+    }
+
+    #[test]
+    fn retired_is_optional_and_car_positions_parse() {
+        let update: RaceState = serde_json::from_str(
+            r#"{"driver_number": 5, "recorded_at": "2025-11-09T17:05:26.000Z",
+                "lap_number": 1, "position": 20, "sector": null,
+                "sector_time_ms": null, "lap_time_ms": null,
+                "gap_to_leader_ms": null, "compound": null, "tyre_age_laps": null,
+                "pit_in": false, "pit_out": false}"#,
+        )
+        .unwrap();
+        assert!(!update.retired);
+
+        let positions: CarPositions = serde_json::from_str(
+            r#"{"recorded_at": "2025-11-09T17:20:01.150Z",
+                "cars": [{"driver_number": 1, "x": -4512, "y": 1873, "on_track": true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(positions.cars[0].x, -4512);
+        assert!(
+            serde_json::from_str::<CarPositions>(
+                r#"{"recorded_at": "x", "cars": [{"driver_number": 1, "x": 1.5, "y": 0, "on_track": true}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! (hard-coded numbers matching the mockup); Sprint 5 builds it from the
 //! backend's race state and Monte Carlo output instead.
 
+use serde::Serialize;
+
 use crate::track::{self, TrackOutline};
 
 /// Snapshot buttons, in seconds. The backend keeps the last 60 s
@@ -47,15 +49,41 @@ pub struct Gap {
 }
 
 /// A car's dot on the track map.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackCar {
+    /// Car number: how the browser keeps each dot across updates, so it
+    /// can glide from one place to the next.
+    pub number: u32,
     pub label: String,
-    /// How far round the lap the car is, 0.0–1.0 from the start/finish
-    /// line. Until the live position feed is wired, this is all we know.
-    pub progress: f64,
+    /// Where to draw it, on the track outline's axes (SVG units).
+    pub x: f64,
+    pub y: f64,
     pub role: CarRole,
 }
 
-#[derive(Clone, Copy)]
+impl TrackCar {
+    /// A car placed by how far round the lap it is (0.0–1.0 from the
+    /// start/finish line): used when there's no live position for it.
+    pub fn at_progress(
+        track: &TrackOutline,
+        number: u32,
+        label: &str,
+        progress: f64,
+        role: CarRole,
+    ) -> Self {
+        let [x, y] = track.point_at(progress);
+        Self {
+            number,
+            label: label.to_owned(),
+            x,
+            y,
+            role,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CarRole {
     /// Our car.
     Own,
@@ -109,48 +137,21 @@ impl DashboardView {
                 seconds: -2.115,
             }),
             track: track::interlagos(),
-            cars_on_track: vec![
-                TrackCar {
-                    label: "P1".into(),
-                    progress: 0.71,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P2".into(),
-                    progress: 0.64,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P3".into(),
-                    progress: 0.55,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P4".into(),
-                    progress: 0.47,
-                    role: CarRole::Ahead,
-                },
-                TrackCar {
-                    label: "P5".into(),
-                    progress: 0.445,
-                    role: CarRole::Own,
-                },
-                TrackCar {
-                    label: "P6".into(),
-                    progress: 0.415,
-                    role: CarRole::Behind,
-                },
-                TrackCar {
-                    label: "P7".into(),
-                    progress: 0.33,
-                    role: CarRole::Other,
-                },
-                TrackCar {
-                    label: "P8".into(),
-                    progress: 0.26,
-                    role: CarRole::Other,
-                },
-            ],
+            cars_on_track: [
+                (1, "P1", 0.71, CarRole::Other),
+                (2, "P2", 0.64, CarRole::Other),
+                (3, "P3", 0.55, CarRole::Other),
+                (4, "P4", 0.47, CarRole::Ahead),
+                (5, "P5", 0.445, CarRole::Own),
+                (6, "P6", 0.415, CarRole::Behind),
+                (7, "P7", 0.33, CarRole::Other),
+                (8, "P8", 0.26, CarRole::Other),
+            ]
+            .into_iter()
+            .map(|(n, label, progress, role)| {
+                TrackCar::at_progress(track::interlagos(), n, label, progress, role)
+            })
+            .collect(),
             offensive: Recommendation {
                 text: "Undercut window open — car ahead (P4) pace dropping 0.3s/lap. \
                        Pit within 2 laps for high overtake probability."

@@ -17,6 +17,7 @@ from shaping import (
     FeedState,
     LapEvent,
     ShapeError,
+    shape_car_positions,
     shape_session_start,
     shape_timing_update,
     shape_track_status,
@@ -32,6 +33,7 @@ class Sink(Protocol):
     def set_session(self, payload: dict) -> None: ...
     def submit_timing(self, payload: dict) -> None: ...
     def submit_track_status(self, payload: dict) -> None: ...
+    def submit_positions(self, payload: dict) -> None: ...
 
 
 class Pipeline:
@@ -54,6 +56,9 @@ class Pipeline:
 
     def frame(self, topic: str, payload: Any, timestamp: str | None = None) -> None:
         """One feed frame. timestamp is F1's, if the frame carried one."""
+        if topic == "Position.z":
+            self._send_positions(payload)
+            return
         changed = self.state.apply(topic, payload)
         if topic in _SESSION_TOPICS:
             self._update_session()
@@ -102,6 +107,20 @@ class Pipeline:
         logger.info(f"Track status: {payload['status']} at {payload['recorded_at']}")
         self.stats["track_status"] += 1
         self.sink.submit_track_status(payload)
+
+    def _send_positions(self, payload: Any) -> None:
+        """Car X/Y for the track map. Only once the session has started:
+        the backend has no cars to place before then."""
+        if self._session_key is None:
+            return
+        try:
+            shaped = shape_car_positions(payload)
+        except ShapeError as e:
+            self.stats["shape_errors"] += 1
+            logger.debug(f"[DROPPED] car positions: {e}")
+            return
+        self.stats["car_positions"] += 1
+        self.sink.submit_positions(shaped)
 
     def _emit(self, changed: dict[int, LapEvent], timestamp: str | None) -> None:
         if not changed:

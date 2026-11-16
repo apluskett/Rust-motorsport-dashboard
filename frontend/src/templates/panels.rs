@@ -56,19 +56,33 @@ pub fn track_map(view: &DashboardView) -> Markup {
                         (c.number) (c.letter)
                     }
                 }
-                g #cars {
+                // The page script (layout.rs CAR_MAP_JS) keeps these dots
+                // and glides them to each update's places; data-* sizes
+                // the dots it adds so they match these.
+                g #cars data-r=(car_r) data-font=(car_font) data-span=(vb.span()) {
                     @for car in &view.cars_on_track {
-                        @let [x, y] = track.point_at(car.progress);
-                        g.car.(role_class(car.role)) {
-                            circle cx=(x) cy=(y) r=(car_r) {}
-                            text x=(x + car_r * 1.4) y=(y - car_r * 1.4) font-size=(car_font) {
+                        g class=(format!("car {}", role_class(car.role)))
+                            data-car=(car.number)
+                            transform=(format!("translate({:.0} {:.0})", car.x, car.y)) {
+                            circle r=(car_r) {}
+                            text x=(car_r * 1.4) y=(-car_r * 1.4) font-size=(car_font) {
                                 (car.label)
                             }
                         }
                     }
                 }
             }
+            (car_feed(view))
         }
+    }
+}
+
+/// The cars' places for the page script, as JSON in a hidden element.
+/// Every live update replaces it; the track map itself is never resent.
+pub fn car_feed(view: &DashboardView) -> Markup {
+    let cars = serde_json::to_string(&view.cars_on_track).unwrap_or_else(|_| "[]".into());
+    html! {
+        div #(ids::CAR_FEED) hidden data-cars=(cars) {}
     }
 }
 

@@ -53,6 +53,7 @@ def main():
     timing_update = load("timing_update")
     heartbeat = load("heartbeat")
     track_status = load("track_status")
+    car_positions = load("car_positions")
 
     # (description, message, should_be_accepted)
     cases = [
@@ -62,6 +63,20 @@ def main():
         ("valid track_status", track_status, True),
         ("track_status not in the enum", with_payload(track_status, status="sc"), False),
         ("track_status without recorded_at", without(track_status, "recorded_at"), False),
+        ("valid car_positions", car_positions, True),
+        ("car_positions with no cars", with_payload(car_positions, cars=[]), False),
+        (
+            "car position as a float",
+            with_payload(car_positions, cars=[{"driver_number": 1, "x": 1.5, "y": 2, "on_track": True}]),
+            False,
+        ),
+        (
+            "car position without on_track",
+            with_payload(car_positions, cars=[{"driver_number": 1, "x": 1, "y": 2}]),
+            False,
+        ),
+        ("timing_update marked retired", with_payload(timing_update, retired=True), True),
+        ("retired as a string", with_payload(timing_update, retired="yes"), False),
         (
             "nullable fields explicitly null",
             with_payload(timing_update, lap_time_ms=None, compound=None),

@@ -23,6 +23,7 @@ from shaping import (
     heartbeat_payload,
     parse_duration_ms,
     parse_gap_ms,
+    shape_car_positions,
     shape_session_start,
     shape_timing_update,
     shape_track_status,
@@ -296,6 +297,7 @@ def test_timing_update_from_snapshot_state(state):
         "tyre_age_laps": 11,
         "pit_in": False,
         "pit_out": False,
+        "retired": False,
     }
     assert_valid(envelope("timing_update", 2, payload, TS))
 
@@ -612,3 +614,66 @@ def test_unknown_track_status_code_raises(code):
         s.apply("TrackStatus", {"Status": code})
     with pytest.raises(ShapeError):
         shape_track_status(s, TS)
+
+
+# --- retired + car_positions -----------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["Retired", "Stopped"])
+def test_a_retired_or_stopped_car_is_marked_and_sent(state, flag):
+    changed = state.apply("TimingData", {"Lines": {"44": {flag: True}}})
+    assert 44 in changed  # the change alone is worth an update
+    payload = shape_timing_update(state, 44, changed[44], TS)
+    assert payload["retired"] is True
+    assert_valid(envelope("timing_update", 3, payload, TS))
+
+
+def compress(data) -> str:
+    import base64
+    import zlib
+
+    c = zlib.compressobj(wbits=-15)
+    raw = c.compress(json.dumps(data).encode()) + c.flush()
+    return base64.b64encode(raw).decode()
+
+
+POSITION_FRAME = {
+    "Position": [
+        {
+            "Timestamp": "2025-11-09T17:20:00.900Z",
+            "Entries": {"1": {"Status": "OnTrack", "X": 1, "Y": 1, "Z": 0}},
+        },
+        {
+            "Timestamp": "2025-11-09T17:20:01.150Z",
+            "Entries": {
+                "4": {"Status": "OnTrack", "X": -3986, "Y": 2210, "Z": 79},
+                "1": {"Status": "OnTrack", "X": -4512, "Y": 1873, "Z": 80},
+                "5": {"Status": "OffTrack", "X": 2093, "Y": -655, "Z": 70},
+                "_x": {"Status": "OnTrack", "X": 0, "Y": 0},
+                "9": {"Status": "OnTrack", "X": None, "Y": 3},
+            },
+        },
+    ]
+}
+
+
+def test_car_positions_take_the_newest_sample_of_a_compressed_frame():
+    payload = shape_car_positions(compress(POSITION_FRAME))
+    assert payload == {
+        "recorded_at": "2025-11-09T17:20:01.150Z",
+        "cars": [
+            {"driver_number": 1, "x": -4512, "y": 1873, "on_track": True},
+            {"driver_number": 4, "x": -3986, "y": 2210, "on_track": True},
+            {"driver_number": 5, "x": 2093, "y": -655, "on_track": False},
+        ],
+    }
+    assert_valid(envelope("car_positions", 4, payload, TS))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not base64 at all!", compress({"Position": []}), compress({"Other": 1})],
+)
+def test_unusable_position_frames_are_shape_errors(bad):
+    with pytest.raises(ShapeError):
+        shape_car_positions(bad)

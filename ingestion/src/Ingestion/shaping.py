@@ -9,7 +9,8 @@ two steps:
    and returns the drivers it meaningfully changed, plus anything that just
    *happened* (a sector or lap completed) as a ``LapEvent``.
 2. ``shape_timing_update`` / ``shape_session_start`` / ``shape_track_status``
-   read that state and build payloads that match ``contracts/race_update.schema.json``. ``envelope``
+   read that state and build payloads (``shape_car_positions`` shapes one
+   compressed ``Position.z`` frame on its own; it needs no merged state) that match ``contracts/race_update.schema.json``. ``envelope``
    wraps a payload for the wire.
 
 Everything here is pure: no network, no clock unless you omit ``sent_at``, and
@@ -30,17 +31,28 @@ Field meanings that the contract leaves open, decided here:
   gap, tyres and pit flags are state: always the latest known value.
 - ``gap_to_leader_ms`` is 0 for the leader and ``null`` for a lapped car
   (F1 sends "1L"; a lap down is not a time gap).
+- ``retired`` is true once F1 marks the car ``Retired`` or ``Stopped``: it
+  is out of the race even if it still holds a classified position.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import re
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 CONTRACT_VERSION = 1
-MESSAGE_TYPES = ("session_start", "timing_update", "track_status", "heartbeat")
+MESSAGE_TYPES = (
+    "session_start",
+    "timing_update",
+    "track_status",
+    "car_positions",
+    "heartbeat",
+)
 DEFAULT_SOURCE = "f1_livetiming"
 
 # SessionInfo "Name" -> contract session_type. F1 renamed Sprint Qualifying
@@ -73,7 +85,15 @@ TRACK_STATUSES = {
 # Fields whose change is worth a timing_update. Anything else in a TimingData
 # line (mini-sector Segments, speed traps, BestLapTime...) changes many times a
 # lap and would flood the backend with identical records.
-_TIMING_STATE_KEYS = ("Position", "GapToLeader", "NumberOfLaps", "InPit", "PitOut")
+_TIMING_STATE_KEYS = (
+    "Position",
+    "GapToLeader",
+    "NumberOfLaps",
+    "InPit",
+    "PitOut",
+    "Retired",
+    "Stopped",
+)
 _STINT_KEYS = ("Compound", "TotalLaps")
 
 
@@ -350,6 +370,7 @@ def shape_timing_update(
         "tyre_age_laps": _int_in(stint.get("TotalLaps"), 0),
         "pit_in": line.get("InPit") is True,
         "pit_out": line.get("PitOut") is True,
+        "retired": line.get("Retired") is True or line.get("Stopped") is True,
     }
 
 
@@ -471,6 +492,59 @@ def shape_track_status(state: FeedState, recorded_at: str | datetime) -> dict:
     if status is None:
         raise ShapeError(f"unknown TrackStatus code {code!r}")
     return {"recorded_at": format_utc(recorded_at), "status": status}
+
+
+def decode_z(payload: str) -> Any:
+    """A compressed ``.z`` topic payload: base64 of raw-deflated JSON."""
+    try:
+        return json.loads(zlib.decompress(base64.b64decode(payload), -15))
+    except (ValueError, zlib.error) as e:
+        raise ShapeError(f"undecodable .z payload: {e}") from e
+
+
+def shape_car_positions(payload: Any) -> dict:
+    """A contract ``car_positions`` payload from one ``Position.z`` frame.
+
+    A frame batches several samples a fraction of a second apart; only the
+    newest is sent, since the dashboard draws where each car is now. X/Y are
+    F1's own coordinates (decimetres), the same system the track outline was
+    built in. ``on_track`` is F1's ``Status`` ("OnTrack" vs "OffTrack", e.g.
+    in the garage after retiring).
+    """
+    data = decode_z(payload) if isinstance(payload, str) else payload
+    samples = data.get("Position") if isinstance(data, dict) else None
+    if not isinstance(samples, list) or not samples:
+        raise ShapeError("Position frame has no samples")
+    latest = samples[-1]
+    if not isinstance(latest, dict) or not isinstance(latest.get("Entries"), dict):
+        raise ShapeError("Position sample has no entries")
+    try:
+        recorded_at = format_utc(latest.get("Timestamp"))
+    except (TypeError, ValueError) as e:
+        raise ShapeError(f"bad Position timestamp: {e}") from e
+
+    cars = []
+    for key, entry in latest["Entries"].items():
+        number = _int_in(key, 0, 199)
+        if number is None or not isinstance(entry, dict):
+            continue
+        x, y = entry.get("X"), entry.get("Y")
+        if isinstance(x, bool) or isinstance(y, bool):
+            continue
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            continue
+        cars.append(
+            {
+                "driver_number": number,
+                "x": int(x),
+                "y": int(y),
+                "on_track": entry.get("Status") == "OnTrack",
+            }
+        )
+    if not cars:
+        raise ShapeError("Position sample has no usable cars")
+    cars.sort(key=lambda c: c["driver_number"])
+    return {"recorded_at": recorded_at, "cars": cars}
 
 
 def heartbeat_payload() -> dict:

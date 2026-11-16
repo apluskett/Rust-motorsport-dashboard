@@ -20,6 +20,10 @@ pub struct AppState {
     /// The ingest handler sends the live race's version here after every
     /// change; the simulation runner wakes on it.
     pub sim_trigger: Arc<watch::Sender<u64>>,
+    /// Bumped on every change the dashboard shows: everything that bumps
+    /// `sim_trigger`, plus car positions, which don't change the race. The
+    /// runner's board loop wakes on it.
+    pub board_trigger: Arc<watch::Sender<u64>>,
     /// Every prediction, as the JSON sent to browsers.
     pub predictions: broadcast::Sender<Arc<str>>,
     /// The newest prediction, so a browser that connects mid-race gets one
@@ -37,11 +41,25 @@ impl AppState {
             pool,
             live: Arc::new(RwLock::new(LiveRace::default())),
             sim_trigger: Arc::new(sim_trigger),
+            board_trigger: Arc::new(watch::channel(0).0),
             predictions,
             latest_prediction: Arc::new(RwLock::new(None)),
             snapshots: Snapshots::from_env(),
         };
         (state, sim_rx)
+    }
+}
+
+impl AppState {
+    /// The race changed: wake the simulator and the dashboard.
+    pub fn race_changed(&self, version: u64) {
+        self.sim_trigger.send_replace(version);
+        self.board_changed();
+    }
+
+    /// Something only the dashboard shows changed (e.g. car positions).
+    pub fn board_changed(&self) {
+        self.board_trigger.send_modify(|n| *n = n.wrapping_add(1));
     }
 }
 

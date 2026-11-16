@@ -14,15 +14,11 @@ pub fn probability_update(data: &[PlacePrediction], note: Option<&str>) -> Marku
     PreEscaped(updated_panel)
 }
 
-// Generate updated HTML for the track map
-pub fn track_map_update(view: &DashboardView) -> Markup {
-    // Reuse the existing track map template
-    let panel = panels::track_map(view).into_string();
-
-    // Tell htmx to replace the current track map panel
-    let updated_panel = panel.replacen("<section", "<section hx-swap-oob=\"true\"", 1);
-
-    PreEscaped(updated_panel)
+// Cars' new places on the track map. Only the hidden car feed is
+// swapped, not the map: the page script glides the existing dots to the
+// new places, which a fresh map would make jump.
+pub fn car_feed_update(view: &DashboardView) -> Markup {
+    PreEscaped(out_of_band(panels::car_feed(view)))
 }
 
 // Mark a rendered panel for htmx to swap in by its id, whatever its tag
@@ -53,7 +49,7 @@ pub fn race_info_update(view: &DashboardView) -> Markup {
 // Combine every live panel into one WebSocket HTML message
 pub fn dashboard_update(view: &DashboardView) -> Markup {
     let predictions = probability_update(&view.predictions, view.predictions_note.as_deref());
-    let track_map = track_map_update(view);
+    let track_map = car_feed_update(view);
     let race_info = race_info_update(view);
 
     // Send all panels together so htmx updates them at once
@@ -97,36 +93,27 @@ mod tests {
         assert!(html.contains("hx-swap-oob=\"true\""));
     }
 
-    // Check the track map has the correct htmx target
+    // The car feed replaces only itself, never the whole map
     #[test]
-    fn track_map_fragment_targets_track_map() {
+    fn car_feed_targets_the_feed_not_the_map() {
         let view = DashboardView::sample();
 
-        let html = track_map_update(&view).into_string();
+        let html = car_feed_update(&view).into_string();
 
-        assert!(html.contains("id=\"track-map\""));
-        assert!(html.contains("hx-swap-oob=\"true\""));
-        assert!(html.contains("<svg"));
-        assert!(html.contains("P1"));
+        assert!(html.starts_with("<div hx-swap-oob=\"true\" id=\"car-feed\""));
+        assert!(!html.contains("<svg") && !html.contains("track-map"));
+        assert!(html.contains("&quot;label&quot;:&quot;P1&quot;"));
     }
 
-    // Check that changing a car's position changes the track map
+    // Moving a car changes the feed
     #[test]
-    fn track_map_update_uses_new_positions() {
+    fn car_feed_carries_new_positions() {
         let mut view = DashboardView::sample();
+        let original = car_feed_update(&view).into_string();
 
-        // Render the original track map
-        let original = track_map_update(&view).into_string();
+        view.cars_on_track[0].x += 500.0;
 
-        // Move the first car to a different position
-        view.cars_on_track[0].progress = 0.25;
-
-        // Render the updated track map
-        let updated = track_map_update(&view).into_string();
-
-        assert_ne!(original, updated);
-        assert!(updated.contains("id=\"track-map\""));
-        assert!(updated.contains("hx-swap-oob=\"true\""));
+        assert_ne!(original, car_feed_update(&view).into_string());
     }
 
     // Check that one message contains every live panel
@@ -138,7 +125,7 @@ mod tests {
 
         for id in [
             "predictions",
-            "track-map",
+            "car-feed",
             "lap",
             "tyre-deg",
             "session",

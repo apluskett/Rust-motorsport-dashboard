@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Safety-car demo: São Paulo 2025, live from lap 2 (SC deployed ~20 s in).
-# Usage: scripts/demo.sh [car number] [speed]
+# Usage: scripts/demo.sh [car number] [speed]   (CAPTURE=path to pick a file)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,5 +22,10 @@ until (exec 3<>/dev/tcp/localhost/3000) 2>/dev/null; do sleep 1; done
 
 read -rp "Dashboard open? Press Enter to start the replay..."
 cd ingestion
-uv run python src/Ingestion/replay.py file captures/2025-sao-paulo-race.jsonl \
+# The full download (--all-topics) has car positions for the moving map;
+# fall back to the timing-only capture without it. CAPTURE overrides both.
+CAPTURE="${CAPTURE:-captures/2025-sao-paulo-race-full.jsonl}"
+[ -f "$CAPTURE" ] || CAPTURE=captures/2025-sao-paulo-race.jsonl
+echo "Replaying $CAPTURE"
+uv run python src/Ingestion/replay.py file "$CAPTURE" \
     --speed "$SPEED" --from-lap 2

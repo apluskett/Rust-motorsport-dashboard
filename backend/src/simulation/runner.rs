@@ -1,13 +1,15 @@
 //! Runs the Monte Carlo engine on the live race and publishes the result,
 //! and streams the live board to browsers between runs.
 //!
-//! Two loops wake whenever the live race changes:
-//! - the **board loop** (at most once per `board_interval`, 250 ms by
+//! Two loops, each woken by its own signal:
+//! - the **board loop** (on any change the dashboard shows, car positions
+//!   included; at most once per `board_interval`, 250 ms by
 //!   default) sends browsers a `board` record straight away: the timing
 //!   board, flag and focus car, with the newest simulation's predictions
 //!   attached, or why there are none yet (e.g. paused under a safety car).
 //!   Board records go to `/ws` only, not the file or database;
-//! - the **simulation loop** (at most once per `min_interval`) does the
+//! - the **simulation loop** (only when the race itself changes; at most
+//!   once per `min_interval`) does the
 //!   heavy work. Each run:
 //! 1. copies what it needs out of the live race (the lock is held only for
 //!    the copy, never for the simulation),
@@ -100,6 +102,14 @@ pub struct BoardRow {
     pub last_lap_time_ms: Option<i64>,
     pub last_sector: Option<u32>,
     pub last_sector_time_ms: Option<i64>,
+    /// Out of the race (Retired or Stopped): off the map, out of the run.
+    pub retired: bool,
+    /// Place on track in F1's coordinates (decimetres), from the newest
+    /// `car_positions`; `None` before any arrive.
+    pub x: Option<i64>,
+    pub y: Option<i64>,
+    /// F1's own off-track flag (e.g. parked in the garage).
+    pub on_track: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -173,20 +183,27 @@ impl RunInputs {
         let mut board: Vec<BoardRow> = live
             .drivers
             .iter()
-            .map(|(&n, d)| BoardRow {
-                driver_number: n,
-                code: live.code(n).map(str::to_owned),
-                position: d.position,
-                lap_number: d.lap_number,
-                gap_to_leader_ms: d.gap_to_leader_ms,
-                interval_ms: None,
-                compound: d.compound.clone(),
-                tyre_age_laps: d.tyre_age_laps,
-                pit_stops: d.pit_stops,
-                in_pit: d.pit_in,
-                last_lap_time_ms: d.last_lap_time_ms,
-                last_sector: d.last_sector,
-                last_sector_time_ms: d.last_sector_time_ms,
+            .map(|(&n, d)| {
+                let spot = live.positions.get(&n);
+                BoardRow {
+                    driver_number: n,
+                    code: live.code(n).map(str::to_owned),
+                    position: d.position,
+                    lap_number: d.lap_number,
+                    gap_to_leader_ms: d.gap_to_leader_ms,
+                    interval_ms: None,
+                    compound: d.compound.clone(),
+                    tyre_age_laps: d.tyre_age_laps,
+                    pit_stops: d.pit_stops,
+                    in_pit: d.pit_in,
+                    last_lap_time_ms: d.last_lap_time_ms,
+                    last_sector: d.last_sector,
+                    last_sector_time_ms: d.last_sector_time_ms,
+                    retired: d.retired,
+                    x: spot.map(|p| p.x),
+                    y: spot.map(|p| p.y),
+                    on_track: spot.map(|p| p.on_track),
+                }
             })
             .collect();
         // Running order, cars with no position last.
@@ -204,7 +221,9 @@ impl RunInputs {
             .iter()
             .map(|(&n, d)| GridDriver {
                 driver_number: n,
-                position: d.position,
+                // A retired car keeps its classified place in timing; with
+                // no position the grid leaves it out of the simulation.
+                position: if d.retired { None } else { d.position },
                 lap_number: d.lap_number,
                 gap_to_leader_ms: d.gap_to_leader_ms,
                 compound: d.compound.clone(),
@@ -392,16 +411,18 @@ pub async fn run(state: AppState, settings: RunnerSettings, trigger: watch::Rece
     );
     let settings = Arc::new(settings);
     let latest = Arc::new(RwLock::new(LatestRun::default()));
+    let board_trigger = state.board_trigger.subscribe();
     tokio::spawn(board_loop(
         state.clone(),
         Arc::clone(&settings),
         Arc::clone(&latest),
-        trigger.clone(),
+        board_trigger,
     ));
     simulation_loop(state, settings, latest, trigger).await;
 }
 
-/// Streams the live board to browsers as soon as the race changes.
+/// Streams the live board to browsers as soon as anything on it changes:
+/// timing, flags, the session, or car positions.
 async fn board_loop(
     state: AppState,
     settings: Arc<RunnerSettings>,
@@ -617,6 +638,7 @@ mod tests {
                 tyre_age_laps: Some(12),
                 pit_in: false,
                 pit_out: false,
+                retired: false,
             })
             .unwrap();
         }

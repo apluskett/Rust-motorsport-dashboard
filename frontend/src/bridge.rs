@@ -29,6 +29,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
 use crate::replay::{Replay, ReplayBuffer, Update};
+use crate::track::TrackOutline;
 use crate::view::{CarRole, DashboardView, Gap, PlacePrediction, Recommendation, TrackCar};
 
 /// Positions shown for "our car": the most likely few, in position order.
@@ -353,6 +354,17 @@ struct BoardRow {
     tyre_age_laps: Option<u32>,
     #[serde(default)]
     pit_stops: u32,
+    /// Out of the race: never drawn on the map.
+    #[serde(default)]
+    retired: bool,
+    /// Live place on track, F1's raw coordinates (decimetres).
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    /// F1 says the car is off track (e.g. in the garage): not drawn.
+    #[serde(default)]
+    on_track: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -444,7 +456,7 @@ fn to_view(record: &Record) -> DashboardView {
         .and_then(tyres);
     view.predictions = place_predictions(record);
     view.predictions_note = record.paused.clone();
-    view.cars_on_track = cars_on_track(record);
+    view.cars_on_track = cars_on_track(record, view.track);
 
     let position_of = |n: u32| {
         record
@@ -545,11 +557,14 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
         .collect()
 }
 
-/// Dots on the track map. Timing data has no on-track positions, so each
-/// car is placed by its gap to the leader as a fraction of a lap behind
-/// him, with the leader at the start/finish line. Spacing is real; where
-/// the pack is on the circuit is not. Lapped cars (no gap) are left off.
-fn cars_on_track(record: &Record) -> Vec<TrackCar> {
+/// Dots on the track map. A car with a live position (`car_positions`) is
+/// drawn exactly there. One without (no position feed, e.g. an older
+/// recording) is placed by its gap to the leader as a fraction of a lap
+/// behind him, with the leader at the start/finish line: spacing is real,
+/// where the pack is on the circuit is not. Cars out of the race (retired,
+/// stopped, F1 says off track, or no position at all) are left off, as are
+/// lapped cars with no live position (no gap to place them by).
+fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
     let leader_lap_s = record
         .board
         .iter()
@@ -573,20 +588,34 @@ fn cars_on_track(record: &Record) -> Vec<TrackCar> {
     record
         .board
         .iter()
-        .filter(|r| r.position.is_some())
+        .filter(|r| r.position.is_some() && !r.retired && r.on_track != Some(false))
         .filter_map(|r| {
+            let label = r
+                .code
+                .clone()
+                .unwrap_or_else(|| r.driver_number.to_string());
+            let role = role(r.driver_number);
+
+            if let (Some(x), Some(y)) = (r.x, r.y) {
+                let [x, y] = track.feed_point(x, y);
+                return Some(TrackCar {
+                    number: r.driver_number,
+                    label,
+                    x,
+                    y,
+                    role,
+                });
+            }
+
             let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
-
-            Some(TrackCar {
-                label: r
-                    .code
-                    .clone()
-                    .unwrap_or_else(|| r.driver_number.to_string()),
-
-                progress: (-gap_s / leader_lap_s).rem_euclid(1.0),
-
-                role: role(r.driver_number),
-            })
+            let progress = (-gap_s / leader_lap_s).rem_euclid(1.0);
+            Some(TrackCar::at_progress(
+                track,
+                r.driver_number,
+                &label,
+                progress,
+                role,
+            ))
         })
         .collect()
 }
@@ -836,7 +865,7 @@ mod tests {
         assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
         assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
-        assert!(html.contains("id=\"track-map\""));
+        assert!(html.contains("id=\"car-feed\""));
 
         // No focus car: likeliest winners.
         assert!(html.contains("56%") && html.contains("23%"));
@@ -887,17 +916,54 @@ mod tests {
         assert!(!html.contains(sample.tyres.as_deref().unwrap()));
     }
 
+    use crate::track::interlagos;
+
+    fn place(car: &TrackCar) -> [f64; 2] {
+        [car.x, car.y]
+    }
+
     #[test]
-    fn cars_are_spaced_by_gap_behind_the_leader() {
+    fn without_positions_cars_are_spaced_by_gap_behind_the_leader() {
         let view = to_view(&serde_json::from_str(&record(false)).unwrap());
+        let track = interlagos();
 
-        assert_eq!(view.cars_on_track[0].progress, 0.0);
+        // Leader on the line; 1.824 s behind on a 74.36 s lap: just short of it.
+        assert_eq!(place(&view.cars_on_track[0]), track.point_at(0.0));
+        assert_eq!(
+            place(&view.cars_on_track[1]),
+            track.point_at(1.0 - 1.824 / 74.36)
+        );
+        // Lapped BOR (no gap, no position) is left off.
+        assert_eq!(view.cars_on_track.len(), 2);
+    }
 
-        let behind = view.cars_on_track[1].progress;
+    #[test]
+    fn live_positions_place_cars_and_retired_or_off_track_cars_are_removed() {
+        let board = r#"{"type": "board", "lap": 20, "total_laps": 71,
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1,
+               "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true},
+              {"driver_number": 12, "code": "ANT", "position": 2,
+               "gap_to_leader_ms": 1824, "x": 2000, "y": -300, "on_track": true},
+              {"driver_number": 16, "code": "LEC", "position": 19,
+               "gap_to_leader_ms": 90000, "retired": true,
+               "x": 100, "y": 100, "on_track": true},
+              {"driver_number": 5, "code": "BOR", "position": 20,
+               "gap_to_leader_ms": null, "x": 50, "y": 50, "on_track": false}],
+            "predictions": [], "focus": null}"#;
+        let view = to_view(&serde_json::from_str(board).unwrap());
+        let track = interlagos();
 
-        // 1.824 s behind on a 74.36 s lap:
-        // just short of the start/finish line.
-        assert!((behind - (1.0 - 1.824 / 74.36)).abs() < 1e-9);
+        let numbers: Vec<u32> = view.cars_on_track.iter().map(|c| c.number).collect();
+        assert_eq!(numbers, [4, 12]);
+        assert_eq!(
+            place(&view.cars_on_track[0]),
+            track.feed_point(-4512.0, 1873.0)
+        );
+        assert_eq!(
+            place(&view.cars_on_track[1]),
+            track.feed_point(2000.0, -300.0)
+        );
     }
 
     #[test]
