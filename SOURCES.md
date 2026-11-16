@@ -311,3 +311,20 @@ the format and the explanation requirement.
   `frontend/src/bridge.rs`, `view.rs`, `live_updates.rs`,
   `templates/predictions.rs`, `templates/layout.rs` and `dashboard.css`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/34)>
+
+## backend/src/strategy.rs
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Runs the Monte Carlo engine once per candidate strategy
+  for the focus driver (stay out, pit now on hard, pit now on medium, leave
+  the stop to the engine) and reports what each is worth. Fields match the
+  `strategy_options` table columns
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+
+## frontend/src/bridge.rs — recommendation panels
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Turns the strategy comparison into the offensive and
+  defensive panel text. Offensive is the best option measured against
+  leaving the stop to the engine; defensive names the costliest option, so
+  the two panels say different things. Confidence is that line's own win
+  probability, not a separate model output
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
