@@ -66,7 +66,7 @@ mod tests {
             ids::LAP,
             ids::TYRE_DEG,
             ids::SESSION,
-            ids::GAPS,
+            ids::TOWER,
             ids::TRACK_MAP,
             ids::SECTOR_TIMES,
             ids::RECS_OFFENSIVE,

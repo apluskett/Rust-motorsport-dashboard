@@ -38,7 +38,8 @@ pub fn race_info_update(view: &DashboardView) -> Markup {
             header::lap(view),
             header::tyres(view),
             header::session(view),
-            panels::gaps(view),
+            panels::timing_tower(view),
+            panels::sector_times(view),
         ]
         .into_iter()
         .map(out_of_band)
@@ -129,11 +130,12 @@ mod tests {
             "lap",
             "tyre-deg",
             "session",
-            "gaps",
+            "timing-tower",
+            "sector-times",
         ] {
             assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
         }
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 6);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
     }
 
     // Check the header stats carry the new lap, not the page-load one

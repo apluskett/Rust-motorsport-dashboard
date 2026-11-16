@@ -319,10 +319,10 @@ pub fn dashboard_page(view: &DashboardView) -> Markup {
                 div.dashboard {
                     (header::header(view))
                     main.body {
-                        (panels::gaps(view))
+                        (panels::timing_tower(view))
                         div.centre {
                             (panels::track_map(view))
-                            (panels::sector_times())
+                            (panels::sector_times(view))
                             (panels::offensive_recs(&view.offensive))
                             (panels::defensive_recs(&view.defensive))
                         }

@@ -113,6 +113,10 @@ pub struct BoardRow {
     /// Recent places as [epoch ms, x, y], oldest first, for the map's
     /// smooth playback. Empty without a position feed.
     pub trail: Vec<[i64; 3]>,
+    /// Latest S1/S2/S3 times, and the session's fastest of each.
+    pub sectors_ms: [Option<i64>; 3],
+    pub best_sectors_ms: [Option<i64>; 3],
+    pub best_lap_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -211,6 +215,9 @@ impl RunInputs {
                         .get(&n)
                         .map(|t| t.iter().map(|&(at, x, y)| [at, x, y]).collect())
                         .unwrap_or_default(),
+                    sectors_ms: d.sectors_ms,
+                    best_sectors_ms: d.best_sectors_ms,
+                    best_lap_ms: d.best_lap_ms,
                 }
             })
             .collect();

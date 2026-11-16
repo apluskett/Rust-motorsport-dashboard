@@ -54,6 +54,12 @@ pub struct DriverLive {
     pub last_sector: Option<u32>,
     pub last_sector_time_ms: Option<i64>,
     pub last_lap_time_ms: Option<i64>,
+    /// Latest time of each sector (S1, S2, S3), as the car completes them.
+    pub sectors_ms: [Option<i64>; 3],
+    /// Fastest time of each sector this session.
+    pub best_sectors_ms: [Option<i64>; 3],
+    /// Fastest lap this session.
+    pub best_lap_ms: Option<i64>,
     /// Recent laps with no pit entry or exit in them, and not run under a
     /// safety car, VSC or red flag, oldest first.
     pub recent_laps_ms: VecDeque<i64>,
@@ -249,9 +255,17 @@ impl LiveRace {
         if let Some(sector) = update.sector {
             car.last_sector = Some(sector);
             car.last_sector_time_ms = update.sector_time_ms;
+            if let (Some(i), Some(ms)) = (
+                (sector as usize).checked_sub(1).filter(|&i| i < 3),
+                update.sector_time_ms,
+            ) {
+                car.sectors_ms[i] = Some(ms);
+                car.best_sectors_ms[i] = Some(car.best_sectors_ms[i].map_or(ms, |b| b.min(ms)));
+            }
         }
         if let Some(lap_ms) = update.lap_time_ms {
             car.last_lap_time_ms = Some(lap_ms);
+            car.best_lap_ms = Some(car.best_lap_ms.map_or(lap_ms, |b| b.min(lap_ms)));
             // In- and out-laps are tens of seconds slow; they would wreck
             // the pace estimate.
             if lap_neutralised {
@@ -643,6 +657,35 @@ mod tests {
         // 17:20:00 is more than TRAIL_MS before 17:20:05.
         assert_eq!(trail, [2, 3]);
         assert_eq!(race.positions[&44].x, 3);
+    }
+
+    #[test]
+    fn sector_and_lap_bests_are_kept() {
+        let mut race = race();
+        for (sector, ms, lap) in [
+            (1, 28_000, None),
+            (2, 30_000, None),
+            (3, 18_000, Some(76_000)),
+            (1, 27_500, None),
+            (2, 30_400, None),
+            (3, 17_900, Some(75_800)),
+            (1, 29_000, None),
+        ] {
+            race.apply_timing(&RaceState {
+                sector: Some(sector),
+                sector_time_ms: Some(ms),
+                lap_time_ms: lap,
+                ..update(44)
+            })
+            .unwrap();
+        }
+        let car = &race.drivers[&44];
+        assert_eq!(car.sectors_ms, [Some(29_000), Some(30_400), Some(17_900)]);
+        assert_eq!(
+            car.best_sectors_ms,
+            [Some(27_500), Some(30_000), Some(17_900)]
+        );
+        assert_eq!(car.best_lap_ms, Some(75_800));
     }
 
     #[test]

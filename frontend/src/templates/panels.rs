@@ -1,15 +1,53 @@
 use maud::{Markup, html};
 
 use super::ids;
-use crate::view::{CarRole, DashboardView, Gap, Recommendation};
+use crate::view::{CarRole, DashboardView, Gap, Recommendation, TimeMark};
 
-/// Narrow left column: gaps to the cars directly ahead and behind.
-pub fn gaps(view: &DashboardView) -> Markup {
+/// Left column: our gaps to the cars either side, then every car in
+/// running order (retired cars last), with our car and its rivals coloured
+/// as on the map.
+pub fn timing_tower(view: &DashboardView) -> Markup {
     html! {
-        aside.panel.gaps id=(ids::GAPS) {
-            div.label { "Gap to cars" }
-            (gap_entry("ahead", view.gap_ahead.as_ref()))
-            (gap_entry("behind", view.gap_behind.as_ref()))
+        aside.panel.tower id=(ids::TOWER) {
+            div.tower-gaps {
+                (gap_entry("ahead", view.gap_ahead.as_ref()))
+                (gap_entry("behind", view.gap_behind.as_ref()))
+            }
+            div.label { "Timing tower" }
+            @if view.tower.is_empty() {
+                p.placeholder { "Waiting for timing…" }
+            } @else {
+                table.tower-table {
+                    thead {
+                        tr {
+                            th { "P" }
+                            th { "Car" }
+                            th.num { "Gap" }
+                            th.num { "Int" }
+                            th { "Tyre" }
+                        }
+                    }
+                    tbody {
+                        @for row in &view.tower {
+                            tr class=(format!("tower-row {}", role_class(row.role)))
+                                data-status=[row.status] {
+                                td.pos { (row.position.map_or("—".to_owned(), |p| p.to_string())) }
+                                td.code { (row.label) }
+                                @match row.status {
+                                    Some(status) => {
+                                        td.num.status colspan="2" { (status) }
+                                    }
+                                    None => {
+                                        td.num { (row.gap) }
+                                        td.num { (row.interval) }
+                                    }
+                                }
+                                td.tyre { (row.tyre.as_deref().unwrap_or("—")) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -109,13 +147,64 @@ fn role_class(role: CarRole) -> &'static str {
     }
 }
 
-/// Placeholder until sector timing is in the race state.
-pub fn sector_times() -> Markup {
+/// Our car's latest sector and lap times beside its personal bests,
+/// green for a personal best and purple for the session's fastest.
+pub fn sector_times(view: &DashboardView) -> Markup {
     html! {
         section.panel.sector-times id=(ids::SECTOR_TIMES) {
-            h2.label { "Track stats — sector times" }
-            p.placeholder { "S1 / S2 / S3 (and similar)" }
+            div.panel-head {
+                h2.label { "Track stats — sector times" }
+                @if let Some(s) = &view.sectors {
+                    span.label { (s.car) }
+                }
+            }
+            @match &view.sectors {
+                None => p.placeholder { "Waiting for our car's sectors…" },
+                Some(s) => {
+                    table.sector-table {
+                        thead {
+                            tr {
+                                th {}
+                                @for c in &s.cells { th.num { (c.name) } }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                th { "Last" }
+                                @for c in &s.cells {
+                                    td.num.(mark_class(c.last_mark)) { (time(c.last)) }
+                                }
+                            }
+                            tr {
+                                th { "Best" }
+                                @for c in &s.cells {
+                                    td.num.(mark_class(c.best_mark)) { (time(c.best)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+fn mark_class(mark: TimeMark) -> &'static str {
+    match mark {
+        TimeMark::None => "",
+        TimeMark::Green => "pb",
+        TimeMark::Purple => "sb",
+    }
+}
+
+/// "28.431", or "1:16.550" for a minute or more; a dash when unknown.
+fn time(ms: Option<i64>) -> String {
+    match ms {
+        None => "—".into(),
+        Some(ms) if ms >= 60_000 => {
+            format!("{}:{:06.3}", ms / 60_000, (ms % 60_000) as f64 / 1000.0)
+        }
+        Some(ms) => format!("{:.3}", ms as f64 / 1000.0),
     }
 }
 

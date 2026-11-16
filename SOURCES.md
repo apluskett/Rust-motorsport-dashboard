@@ -253,3 +253,21 @@ the format and the explanation requirement.
   `live_updates.rs`, `ws_test.rs`, `templates/{layout,panels,mod}.rs`;
   and `scripts/demo.sh`
 - **PR:** <(TBD)>
+
+## Timing tower + our car's sector times (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** The narrow "Gap to cars" column becomes a timing
+  tower: every car in running order with gap to the leader, interval to
+  the car ahead (laps down for lapped cars), tyre compound and age, PIT and
+  OUT tags, retired cars at the bottom, and our car and its rivals
+  highlighted in the map's colours; the ahead/behind gap readout stays on
+  top. The "Track stats — sector times" placeholder now shows our car's
+  latest S1/S2/S3 and lap beside its personal bests, green for a personal
+  best and purple for the session's fastest. The backend keeps each car's
+  latest and best sector times and best lap (`race_state/live.rs`) and
+  sends them with the board (`simulation/runner.rs`); the frontend builds
+  both panels in `bridge.rs` and renders them in `templates/panels.rs`
+  (also `view.rs`, `layout.rs`, `live_updates.rs`, `templates/mod.rs`,
+  `main.rs`, `dashboard.css`). The offensive/defensive recommendation
+  panels are left to their owner (Zack, Sprint 6)
+- **PR:** <(TBD)>

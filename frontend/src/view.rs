@@ -24,6 +24,10 @@ pub struct DashboardView {
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
+    /// Every car in running order, retired cars last.
+    pub tower: Vec<TowerRow>,
+    /// Our car's sector times. `None` without a focus car or timing.
+    pub sectors: Option<SectorTimes>,
     /// Circuit drawn in the track map.
     pub track: &'static TrackOutline,
     pub cars_on_track: Vec<TrackCar>,
@@ -46,6 +50,48 @@ pub struct Gap {
     pub position: u32,
     /// Seconds. Positive means the other car is ahead of us.
     pub seconds: f64,
+}
+
+/// One line of the timing tower.
+pub struct TowerRow {
+    /// `None` shows a dash (no classified place yet).
+    pub position: Option<u32>,
+    pub label: String,
+    /// To the leader: "Leader", "+1.842", "+1 LAP", or "—".
+    pub gap: String,
+    /// To the car directly ahead, same style.
+    pub interval: String,
+    /// Compound initial and age, e.g. "M 12".
+    pub tyre: Option<String>,
+    /// Our car and its rivals, coloured as on the map.
+    pub role: CarRole,
+    /// "PIT" in the pit lane, "OUT" once retired.
+    pub status: Option<&'static str>,
+}
+
+/// Our car's sectors and lap: latest time and personal best of each.
+pub struct SectorTimes {
+    pub car: String,
+    /// S1, S2, S3, then the lap.
+    pub cells: Vec<SectorCell>,
+}
+
+pub struct SectorCell {
+    pub name: &'static str,
+    /// Milliseconds.
+    pub last: Option<i64>,
+    pub best: Option<i64>,
+    /// Broadcast colours: `Purple` fastest of anyone this session,
+    /// `Green` our own best.
+    pub last_mark: TimeMark,
+    pub best_mark: TimeMark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeMark {
+    None,
+    Green,
+    Purple,
 }
 
 /// A car's dot on the track map.
@@ -141,6 +187,42 @@ impl DashboardView {
             gap_behind: Some(Gap {
                 position: 6,
                 seconds: -2.115,
+            }),
+            tower: [
+                (1, "VER", "Leader", "—", "M 18", CarRole::Other),
+                (2, "NOR", "+2.104", "+2.104", "M 16", CarRole::Other),
+                (3, "LEC", "+5.880", "+3.776", "H 4", CarRole::Ahead),
+                (4, "HAM", "+7.722", "+1.842", "S 14", CarRole::Own),
+                (5, "RUS", "+9.837", "+2.115", "M 15", CarRole::Behind),
+            ]
+            .into_iter()
+            .map(|(p, label, gap, interval, tyre, role)| TowerRow {
+                position: Some(p),
+                label: label.into(),
+                gap: gap.into(),
+                interval: interval.into(),
+                tyre: Some(tyre.into()),
+                role,
+                status: None,
+            })
+            .collect(),
+            sectors: Some(SectorTimes {
+                car: "HAM".into(),
+                cells: [
+                    ("S1", 28_431, 28_102, TimeMark::None),
+                    ("S2", 30_215, 30_215, TimeMark::Green),
+                    ("S3", 17_904, 17_811, TimeMark::None),
+                    ("Lap", 76_550, 76_210, TimeMark::None),
+                ]
+                .into_iter()
+                .map(|(name, last, best, last_mark)| SectorCell {
+                    name,
+                    last: Some(last),
+                    best: Some(best),
+                    last_mark,
+                    best_mark: TimeMark::None,
+                })
+                .collect(),
             }),
             track: track::interlagos(),
             cars_on_track: [
