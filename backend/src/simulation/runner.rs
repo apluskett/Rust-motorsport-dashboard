@@ -1,7 +1,14 @@
-//! Runs the Monte Carlo engine on the live race and publishes the result.
+//! Runs the Monte Carlo engine on the live race and publishes the result,
+//! and streams the live board to browsers between runs.
 //!
-//! Wakes whenever the live race changes, at most once per `min_interval`.
-//! Each run:
+//! Two loops wake whenever the live race changes:
+//! - the **board loop** (at most once per `board_interval`, 250 ms by
+//!   default) sends browsers a `board` record straight away: the timing
+//!   board, flag and focus car, with the newest simulation's predictions
+//!   attached, or why there are none yet (e.g. paused under a safety car).
+//!   Board records go to `/ws` only, not the file or database;
+//! - the **simulation loop** (at most once per `min_interval`) does the
+//!   heavy work. Each run:
 //! 1. copies what it needs out of the live race (the lock is held only for
 //!    the copy, never for the simulation),
 //! 2. builds the grid (`grid.rs`) and simulates on a blocking thread, since
@@ -11,9 +18,7 @@
 //!    `prediction_runs` + `position_predictions`.
 //!
 //! A run that can't happen (no lap times yet, or every lap so far run
-//! behind a safety car) still sends browsers a `board` record: the timing
-//! board, flag and focus car with no predictions, plus why they're paused,
-//! so the dashboard keeps moving. Board records skip the file and database.
+//! behind a safety car) is logged, and the board loop shows why.
 //! A failure in any one output never stops the others or the next run.
 
 use std::path::PathBuf;
@@ -22,10 +27,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sqlx::PgPool;
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 
 use super::grid::{GridDriver, build_grid};
-use super::monte_carlo::{DriverOutcome, SimConfig, SimResult, simulate};
+use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
 use crate::race_state::state::FlagState;
@@ -35,7 +40,10 @@ const MODEL_VERSION: &str = "tyre-model-v1";
 #[derive(Debug, Clone)]
 pub struct RunnerSettings {
     pub iterations: u32,
+    /// Least time between simulation runs.
     pub min_interval: Duration,
+    /// Least time between live board updates to browsers.
+    pub board_interval: Duration,
     /// JSON lines file. `None` turns the file off.
     pub output_path: Option<PathBuf>,
     /// "Our car": the one the dashboard is built around.
@@ -44,6 +52,7 @@ pub struct RunnerSettings {
 
 impl RunnerSettings {
     /// SIM_ITERATIONS (default 10000), SIM_MIN_INTERVAL_MS (2000),
+    /// BOARD_MIN_INTERVAL_MS (250),
     /// PREDICTIONS_FILE (predictions.jsonl; empty turns it off),
     /// FOCUS_DRIVER (a car number; unset = none).
     pub fn from_env() -> Self {
@@ -62,6 +71,11 @@ impl RunnerSettings {
                 var("SIM_MIN_INTERVAL_MS")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(2_000),
+            ),
+            board_interval: Duration::from_millis(
+                var("BOARD_MIN_INTERVAL_MS")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(250),
             ),
             output_path,
             focus_driver: var("FOCUS_DRIVER").and_then(|v| v.parse().ok()),
@@ -215,8 +229,12 @@ impl RunInputs {
     }
 }
 
-/// Our car and its neighbours; `outcome` only when there was a run.
-pub fn focus_view(board: &[BoardRow], result: Option<&SimResult>, driver: u32) -> Option<Focus> {
+/// Our car and its neighbours; `outcome` only when there are predictions.
+pub fn focus_view(
+    board: &[BoardRow],
+    outcomes: Option<&[DriverOutcome]>,
+    driver: u32,
+) -> Option<Focus> {
     let at = board.iter().position(|r| r.driver_number == driver)?;
     let ours = &board[at];
     let neighbour = |other: &BoardRow| Neighbour {
@@ -236,12 +254,7 @@ pub fn focus_view(board: &[BoardRow], result: Option<&SimResult>, driver: u32) -
             .filter(running)
             .map(neighbour),
         behind: board.get(at + 1).filter(running).map(neighbour),
-        outcome: result.and_then(|r| {
-            r.drivers
-                .iter()
-                .find(|o| o.driver_number == driver)
-                .cloned()
-        }),
+        outcome: outcomes.and_then(|o| o.iter().find(|o| o.driver_number == driver).cloned()),
     })
 }
 
@@ -269,15 +282,40 @@ pub fn pause_message(track_status: FlagState, reason: &str) -> String {
     }
 }
 
-/// The live board with no simulation: sent when `run_once` can't run, so
-/// browsers still see positions, gaps, tyres and the flag.
-pub fn board_only(inputs: RunInputs, settings: &RunnerSettings, reason: &str) -> PredictionRecord {
+/// The newest simulation outcome, shared by the two loops.
+#[derive(Debug, Clone, Default)]
+pub enum LatestRun {
+    /// No run has finished yet this session.
+    #[default]
+    Waiting,
+    /// The last run couldn't happen, and why.
+    Skipped(String),
+    /// The last run's record.
+    Ran(Arc<PredictionRecord>),
+}
+
+/// The live board right now, with the newest predictions attached, or why
+/// there are none. Sent to browsers on every change, between runs.
+pub fn board_record(
+    inputs: RunInputs,
+    settings: &RunnerSettings,
+    latest: &LatestRun,
+) -> PredictionRecord {
+    // Predictions from an earlier session never go on this one's board.
+    let ran = match latest {
+        LatestRun::Ran(run) if run.session_id == inputs.session_id => Some(run.as_ref()),
+        _ => None,
+    };
+    let paused = match latest {
+        LatestRun::Skipped(reason) => Some(pause_message(inputs.track_status, reason)),
+        _ => None,
+    };
     let focus = settings
         .focus_driver
-        .and_then(|n| focus_view(&inputs.board, None, n));
+        .and_then(|n| focus_view(&inputs.board, ran.map(|r| r.predictions.as_slice()), n));
     PredictionRecord {
         kind: "board",
-        paused: Some(pause_message(inputs.track_status, reason)),
+        paused,
         generated_at_ms: now_ms(),
         state_version: inputs.version,
         session_id: inputs.session_id,
@@ -289,13 +327,13 @@ pub fn board_only(inputs: RunInputs, settings: &RunnerSettings, reason: &str) ->
         laps_remaining: inputs
             .total_laps
             .map_or(0, |t| t.saturating_sub(inputs.leader_laps)),
-        iterations: 0,
+        iterations: ran.map_or(0, |r| r.iterations),
         model_version: MODEL_VERSION,
-        sim_ms: 0.0,
+        sim_ms: ran.map_or(0.0, |r| r.sim_ms),
         board: inputs.board,
-        assumptions: Vec::new(),
-        excluded: Vec::new(),
-        predictions: Vec::new(),
+        assumptions: ran.map_or_else(Vec::new, |r| r.assumptions.clone()),
+        excluded: ran.map_or_else(Vec::new, |r| r.excluded.clone()),
+        predictions: ran.map_or_else(Vec::new, |r| r.predictions.clone()),
         focus,
     }
 }
@@ -318,7 +356,7 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
 
     let focus = settings
         .focus_driver
-        .and_then(|n| focus_view(&inputs.board, Some(&result), n));
+        .and_then(|n| focus_view(&inputs.board, Some(&result.drivers), n));
 
     Ok(PredictionRecord {
         kind: "prediction",
@@ -343,25 +381,60 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
     })
 }
 
-pub async fn run(state: AppState, settings: RunnerSettings, mut trigger: watch::Receiver<u64>) {
+pub async fn run(state: AppState, settings: RunnerSettings, trigger: watch::Receiver<u64>) {
     println!(
-        "Simulation runner: {} iterations, at most every {:?}, file {:?}, focus {:?}",
-        settings.iterations, settings.min_interval, settings.output_path, settings.focus_driver
+        "Simulation runner: {} iterations, at most every {:?}; board every {:?}; file {:?}, focus {:?}",
+        settings.iterations,
+        settings.min_interval,
+        settings.board_interval,
+        settings.output_path,
+        settings.focus_driver
     );
     let settings = Arc::new(settings);
+    let latest = Arc::new(RwLock::new(LatestRun::default()));
+    tokio::spawn(board_loop(
+        state.clone(),
+        Arc::clone(&settings),
+        Arc::clone(&latest),
+        trigger.clone(),
+    ));
+    simulation_loop(state, settings, latest, trigger).await;
+}
+
+/// Streams the live board to browsers as soon as the race changes.
+async fn board_loop(
+    state: AppState,
+    settings: Arc<RunnerSettings>,
+    latest: Arc<RwLock<LatestRun>>,
+    mut trigger: watch::Receiver<u64>,
+) {
+    while trigger.changed().await.is_ok() {
+        let _ = trigger.borrow_and_update();
+        let inputs = RunInputs::from_live(&*state.live.read().await);
+        let record = board_record(inputs, &settings, &*latest.read().await);
+        publish(&state, &settings, record).await;
+        tokio::time::sleep(settings.board_interval).await;
+    }
+}
+
+async fn simulation_loop(
+    state: AppState,
+    settings: Arc<RunnerSettings>,
+    latest: Arc<RwLock<LatestRun>>,
+    mut trigger: watch::Receiver<u64>,
+) {
     let mut last_skip: Option<String> = None;
 
     while trigger.changed().await.is_ok() {
         let _ = trigger.borrow_and_update();
         let inputs = RunInputs::from_live(&*state.live.read().await);
 
-        // Kept for the board-only record if the run can't happen.
-        let fallback = inputs.clone();
         let job_settings = Arc::clone(&settings);
         let outcome = tokio::task::spawn_blocking(move || run_once(inputs, &job_settings)).await;
         match outcome {
             Ok(Ok(record)) => {
                 last_skip = None;
+                *latest.write().await = LatestRun::Ran(Arc::new(record.clone()));
                 publish(&state, &settings, record).await;
             }
             Ok(Err(reason)) => {
@@ -370,7 +443,8 @@ pub async fn run(state: AppState, settings: RunnerSettings, mut trigger: watch::
                     println!("Simulation skipped: {reason}");
                     last_skip = Some(reason.clone());
                 }
-                publish(&state, &settings, board_only(fallback, &settings, &reason)).await;
+                // The board loop shows browsers why on its next update.
+                *latest.write().await = LatestRun::Skipped(reason);
             }
             Err(join_error) => eprintln!("Simulation task failed: {join_error}"),
         }
@@ -553,6 +627,7 @@ mod tests {
         RunnerSettings {
             iterations: 500,
             min_interval: Duration::ZERO,
+            board_interval: Duration::ZERO,
             output_path: None,
             focus_driver: focus,
         }
@@ -610,10 +685,11 @@ mod tests {
     }
 
     #[test]
-    fn board_only_keeps_the_live_board_without_predictions() {
+    fn skipped_run_keeps_the_live_board_and_says_why() {
         let mut inputs = RunInputs::from_live(&live_race());
         inputs.track_status = FlagState::SafetyCar;
-        let record = board_only(inputs, &settings(Some(44)), "no clean lap times yet");
+        let latest = LatestRun::Skipped("no clean lap times yet".into());
+        let record = board_record(inputs, &settings(Some(44)), &latest);
 
         assert_eq!(record.kind, "board");
         assert!(record.predictions.is_empty());
@@ -632,6 +708,45 @@ mod tests {
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!(json["type"], "board");
         assert_eq!(json["track_status"], "safety_car");
+    }
+
+    #[test]
+    fn board_carries_the_newest_predictions_between_runs() {
+        let ran = run_once(RunInputs::from_live(&live_race()), &settings(Some(44))).unwrap();
+        let latest = LatestRun::Ran(Arc::new(ran.clone()));
+
+        // The race moves on (new version) before the next run.
+        let mut inputs = RunInputs::from_live(&live_race());
+        inputs.version += 5;
+        let record = board_record(inputs, &settings(Some(44)), &latest);
+
+        assert_eq!(record.kind, "board");
+        assert!(record.paused.is_none());
+        assert_eq!(record.predictions, ran.predictions);
+        assert_eq!(record.state_version, ran.state_version + 5);
+        assert_eq!(record.focus.unwrap().outcome, ran.focus.unwrap().outcome);
+    }
+
+    #[test]
+    fn board_never_shows_another_sessions_predictions() {
+        let ran = run_once(RunInputs::from_live(&live_race()), &settings(Some(44))).unwrap();
+        let latest = LatestRun::Ran(Arc::new(ran));
+        let mut inputs = RunInputs::from_live(&live_race());
+        inputs.session_id = Some(8);
+        let record = board_record(inputs, &settings(Some(44)), &latest);
+        assert!(record.predictions.is_empty());
+        assert!(record.focus.unwrap().outcome.is_none());
+    }
+
+    #[test]
+    fn board_before_any_run_waits_quietly() {
+        let record = board_record(
+            RunInputs::from_live(&live_race()),
+            &settings(None),
+            &LatestRun::Waiting,
+        );
+        assert!(record.predictions.is_empty() && record.paused.is_none());
+        assert_eq!(record.board.len(), 3);
     }
 
     #[test]

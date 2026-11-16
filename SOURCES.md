@@ -200,3 +200,17 @@ the format and the explanation requirement.
   `live_updates.rs`, `view.rs`, `templates/predictions.rs` and
   `templates/layout.rs`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/28)>
+
+## Streaming live board between simulation runs (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** Every dashboard update used to come from a
+  simulation run, and the runner waits `SIM_MIN_INTERVAL_MS` (2 s)
+  between runs, so the dashboard moved in 2-second jumps. The runner now
+  has two loops on the same "race changed" signal: a board loop that
+  sends browsers a `board` record within `BOARD_MIN_INTERVAL_MS` (250 ms)
+  of new timing data, with the newest simulation's predictions attached
+  (or why there are none), and the simulation loop, unchanged in cadence,
+  which refreshes those predictions. Predictions from another session are
+  never attached. Board records still go to `/ws` only, not the
+  predictions file or database. Touches `backend/src/simulation/runner.rs`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/29)>
