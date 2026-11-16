@@ -128,6 +128,14 @@ const WS_RESUME_JS: &str = r#"
 /// waiting for data, so the delay holds at the stalest arrival of the last
 /// 20 s plus a margin. The map's header shows the delay in use.
 ///
+/// Startup: updates that land together (the backlog a new page is sent
+/// on load) count as one arrival, and cars wait in place until
+/// the replay speed is known (two arrivals at least `READY_GAP_MS` apart).
+/// Playback then starts from exactly where they're shown and eases back to
+/// the delay by running slower for a moment, so nothing jumps. Corrections
+/// only ever speed the clock up or slow it down, within limits; it never
+/// runs backwards.
+///
 /// Cars placed by gap (no position feed) glide to each new place over
 /// about the time since the last update. Cars missing from an update
 /// (retired, off track) are removed; new ones appear where they first are.
@@ -150,6 +158,10 @@ const CAR_MAP_JS: &str = r#"
     const NEEDED_MS = 20000; // how long a stale arrival keeps the delay up
     const MARGIN_MS = 100;
     const STEER_MS = 1500; // how quickly the clock corrects toward its target
+    const BURST_MS = 150; // arrivals closer than this are one arrival
+    const READY_GAP_MS = 700; // spacing that tells us the replay speed
+    let ready = false; // replay speed known; playback running
+    let waitingAt = null; // F1 time of the places cars wait at before that
 
     function showDelay() {
         const label = document.getElementById("map-delay");
@@ -187,7 +199,8 @@ const CAR_MAP_JS: &str = r#"
         const group = document.getElementById("cars");
         if (!group) return;
         const now = performance.now();
-        const glide = Math.min(Math.max(now - lastUpdate, 100), 1000);
+        const sinceLast = now - lastUpdate;
+        const glide = Math.min(Math.max(sinceLast, 100), 1000);
         lastUpdate = now;
         const jump = Number(group.dataset.span) / 3;
         const seen = new Set();
@@ -201,38 +214,58 @@ const CAR_MAP_JS: &str = r#"
                 if (latest === null || t > latest) latest = t;
             }
         }
+        if (latest !== null && newest !== null && latest < newest - WINDOW_MS * rate) {
+            // Data from well before what we've shown: a replay restarted.
+            arrivals = [];
+            needed = [];
+            newest = null;
+            playhead = null;
+            ready = false;
+            waitingAt = null;
+        }
         if (latest !== null && (newest === null || latest > newest)) {
-            // A jump back in time or a long silence: a new replay. Start over.
-            if (newest !== null && arrivals.length
-                && now - arrivals[arrivals.length - 1][0] > WINDOW_MS) {
+            const prev = arrivals[arrivals.length - 1];
+            if (prev && now - prev[0] > WINDOW_MS) {
+                // A long silence (paused feed): measure everything afresh.
                 arrivals = [];
                 needed = [];
-                newest = null;
-                playhead = null;
+                ready = false;
             }
-            // Just before this arrival, the newest data was this stale:
-            // the delay must cover it or cars would have waited.
-            if (newest !== null && arrivals.length) {
-                needed.push([now, (liveEdge(now) - newest) / rate]);
+            const last = arrivals[arrivals.length - 1];
+            if (last && now - last[0] < BURST_MS) {
+                // Part of a burst (e.g. the page-load backlog): same arrival.
+                last[0] = now;
+                last[1] = latest;
+            } else {
+                // Just before this arrival, the newest data was this stale:
+                // the delay must cover it or cars would have waited.
+                if (ready) needed.push([now, (liveEdge(now) - newest) / rate]);
+                arrivals.push([now, latest]);
             }
-            while (needed.length && now - needed[0][0] > NEEDED_MS) needed.shift();
-            const stalest = needed.reduce((m, [, ms]) => Math.max(m, ms), 0);
-            delay = Math.max(delayMs(group), stalest + MARGIN_MS);
-            showDelay();
             newest = latest;
-            arrivals.push([now, latest]);
             while (arrivals.length > 2 && now - arrivals[0][0] > WINDOW_MS) arrivals.shift();
+            while (needed.length && now - needed[0][0] > NEEDED_MS) needed.shift();
+
             const [w0, t0] = arrivals[0];
-            if (now - w0 >= 1500) {
+            if (now - w0 >= READY_GAP_MS) {
                 rate = Math.min(Math.max((latest - t0) / (now - w0), 0.2), 60);
+                const stalest = needed.reduce((m, [, ms]) => Math.max(m, ms), 0);
+                delay = Math.max(delayMs(group), stalest + MARGIN_MS);
+                if (!ready) {
+                    // Start playback once, now that the speed is known. The
+                    // gap between these first arrivals is the best early
+                    // guess of how stale data gets, so start with a delay
+                    // that covers it rather than creeping up to it.
+                    const gap = (now - w0) / Math.max(arrivals.length - 1, 1);
+                    needed.push([now, gap]);
+                    delay = Math.max(delay, gap + MARGIN_MS);
+                    ready = true;
+                    // From where cars are shown now (their newest place
+                    // before this arrival); steering eases back to `delay`.
+                    playhead = waitingAt ?? latest;
+                }
+                showDelay();
             }
-            if (playhead === null) playhead = latest - delay * rate;
-        } else if (latest !== null && latest < newest - WINDOW_MS * rate) {
-            // Data from well before what we've shown: a replay restarted.
-            arrivals = [[now, latest]];
-            needed = [];
-            newest = latest;
-            playhead = latest - delay * rate;
         }
 
         for (const car of list) {
@@ -253,6 +286,14 @@ const CAR_MAP_JS: &str = r#"
                 const keepFrom = (playhead ?? newest) - 2000 * rate;
                 while (dot.samples.length > 2 && dot.samples[1][0] < keepFrom) {
                     dot.samples.shift();
+                }
+                if (!ready) {
+                    // Not playing yet: wait in one place, the newest known
+                    // when waiting began (after any page-load burst).
+                    if (waitingAt === null || sinceLast < BURST_MS) {
+                        waitingAt = trail[trail.length - 1][0];
+                    }
+                    [dot.x, dot.y] = at(trail, waitingAt);
                 }
             } else {
                 // Placed by gap: glide to the new place.
@@ -297,20 +338,26 @@ const CAR_MAP_JS: &str = r#"
     }
 
     function frame(now) {
-        if (playhead !== null && lastFrame !== null) {
+        if (ready && lastFrame !== null) {
             const dt = Math.min(now - lastFrame, 250);
-            playhead += dt * rate;
-            // Steer toward exactly `delay` behind live; snap if far off.
+            // Steer toward exactly `delay` behind live by running between
+            // half and one and a half times the replay speed; never
+            // backwards. Only a clock far behind (e.g. after the tab was
+            // hidden) jumps forward.
             const error = liveEdge(now) - delay * rate - playhead;
-            if (Math.abs(error) > 3 * delay * rate) playhead += error;
-            else playhead += error * Math.min(dt / STEER_MS, 1);
+            if (error > 4 * delay * rate) {
+                playhead += error;
+            } else {
+                const pace = 1 + Math.min(Math.max(error / (STEER_MS * rate), -0.5), 0.5);
+                playhead += dt * rate * pace;
+            }
             // Never run ahead of the data: wait for it instead.
             if (playhead > newest) playhead = newest;
         }
         lastFrame = now;
 
         for (const dot of cars.values()) {
-            if (dot.samples.length && playhead !== null) {
+            if (dot.samples.length && ready) {
                 [dot.x, dot.y] = at(dot.samples, playhead);
             } else if (dot.duration) {
                 const t = Math.min((now - dot.start) / dot.duration, 1);
