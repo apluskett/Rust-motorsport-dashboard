@@ -19,7 +19,7 @@ pub fn place_predictions(predictions: &[PlacePrediction], note: Option<&str>) ->
                     @for p in predictions {
                         li {
                             span.pos { "P" (p.position) }
-                            span.car { "Car " (p.car_number) }
+                            span.car { (p.label) " " span.num { (p.car_number) } }
                             span.prob { (format!("{:.0}%", p.probability_pct)) }
                         }
                     }

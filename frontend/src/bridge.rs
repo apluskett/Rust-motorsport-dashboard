@@ -646,7 +646,20 @@ fn sector_times(record: &Record) -> Option<SectorTimes> {
         ours.best_sectors_ms[2],
         ours.best_lap_ms,
     ];
+    // F1 doesn't time S1 or the whole lap from a standing start, so those
+    // stay empty until lap 2's S1 and lap 2 itself are done.
+    let opening = ours.lap_number.unwrap_or(0) <= 2
+        && (ours.sectors_ms[0].is_none() || ours.last_lap_time_ms.is_none());
     Some(SectorTimes {
+        neutralised: match record.track_status.as_deref() {
+            Some("safety_car") => Some("SC"),
+            Some("vsc" | "vsc_ending") => Some("VSC"),
+            Some("red") => Some("RED"),
+            _ => None,
+        },
+        note: opening.then_some(
+            "No S1 or lap time on the opening lap: F1 doesn't time them from a standing start.",
+        ),
         car: ours.code.clone().unwrap_or_else(|| n.to_string()),
         cells: ["S1", "S2", "S3", "Lap"]
             .into_iter()
@@ -681,6 +694,14 @@ fn tyres(row: &BoardRow) -> Option<String> {
 /// With a focus car: its most likely finishing positions. Without one: the
 /// likeliest winners, each shown as their chance of P1.
 fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
+    let label = |n: u32| {
+        record
+            .board
+            .iter()
+            .find(|r| r.driver_number == n)
+            .and_then(|r| r.code.clone())
+            .unwrap_or_else(|| n.to_string())
+    };
     if let Some(focus) = &record.focus
         && let Some(outcome) = &focus.outcome
     {
@@ -696,6 +717,7 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
             .map(|(i, p)| PlacePrediction {
                 position: i as u32 + 1,
                 car_number: focus.driver_number,
+                label: label(focus.driver_number),
                 probability_pct: p * 100.0,
             })
             .collect();
@@ -711,6 +733,7 @@ fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
         .map(|o| PlacePrediction {
             position: 1,
             car_number: o.driver_number,
+            label: label(o.driver_number),
             probability_pct: o.win_prob * 100.0,
         })
         .collect()
@@ -1046,6 +1069,7 @@ mod tests {
         assert_eq!(shown, vec![(1, 56), (2, 22), (3, 12), (4, 6)]);
 
         assert!(view.predictions.iter().all(|p| p.car_number == 4));
+        assert!(view.predictions.iter().all(|p| p.label == "NOR"));
 
         assert_eq!(view.gap_behind.as_ref().unwrap().position, 2);
 
@@ -1202,6 +1226,35 @@ mod tests {
         );
         assert_eq!(s.cells[3].best, Some(76_100));
         assert_eq!(s.cells[3].best_mark, TimeMark::None); // NOR's 75.7 is faster
+    }
+
+    #[test]
+    fn opening_lap_explains_the_gaps_and_sc_times_are_tagged() {
+        let mut record: Record = serde_json::from_str(
+            r#"{"type": "board", "lap": 1, "total_laps": 71,
+            "track_status": "safety_car",
+            "board": [
+              {"driver_number": 1, "code": "VER", "position": 15, "lap_number": 1,
+               "gap_to_leader_ms": 9000, "sectors_ms": [null, 39288, 17131],
+               "best_sectors_ms": [null, 39288, 17131], "last_lap_time_ms": null}],
+            "predictions": [],
+            "focus": {"driver_number": 1, "position": 15, "ahead": null,
+                      "behind": null, "outcome": null}}"#,
+        )
+        .unwrap();
+        let s = sector_times(&record).unwrap();
+        assert!(s.note.is_some_and(|n| n.contains("opening lap")));
+        assert_eq!(s.neutralised, Some("SC"));
+        let html = dashboard_update(&to_view(&record)).into_string();
+        assert!(html.contains("sector-note") && html.contains(">SC<"));
+
+        // Later, racing, all times in: no note, no tag.
+        record.track_status = Some("green".into());
+        record.board[0].lap_number = Some(10);
+        record.board[0].sectors_ms[0] = Some(21_320);
+        record.board[0].last_lap_time_ms = Some(73_900);
+        let s = sector_times(&record).unwrap();
+        assert!(s.note.is_none() && s.neutralised.is_none());
     }
 
     #[test]

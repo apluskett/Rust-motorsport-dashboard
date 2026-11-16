@@ -173,8 +173,13 @@ pub fn sector_times(view: &DashboardView) -> Markup {
                             }
                         }
                         tbody {
-                            tr {
-                                th { "Last" }
+                            tr class=[s.neutralised.map(|_| "neutral")] {
+                                th {
+                                    "Last"
+                                    @if let Some(flag) = s.neutralised {
+                                        " " span.flag-tag title="Set under a neutralised track: not race pace" { (flag) }
+                                    }
+                                }
                                 @for c in &s.cells {
                                     td.num.(mark_class(c.last_mark)) { (time(c.last)) }
                                 }
@@ -186,6 +191,9 @@ pub fn sector_times(view: &DashboardView) -> Markup {
                                 }
                             }
                         }
+                    }
+                    @if let Some(note) = s.note {
+                        p.sector-note { (note) }
                     }
                 }
             }
