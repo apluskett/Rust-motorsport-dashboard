@@ -318,7 +318,7 @@ the format and the explanation requirement.
   for the focus driver (stay out, pit now on hard, pit now on medium, leave
   the stop to the engine) and reports what each is worth. Fields match the
   `strategy_options` table columns
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
 
 ## frontend/src/bridge.rs — recommendation panels
 - **Source:** Claude, reviewed by Zack
@@ -327,4 +327,4 @@ the format and the explanation requirement.
   leaving the stop to the engine; defensive names the costliest option, so
   the two panels say different things. Confidence is that line's own win
   probability, not a separate model output
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
