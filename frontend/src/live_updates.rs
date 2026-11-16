@@ -161,7 +161,7 @@ mod tests {
         ] {
             assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
         }
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
     }
 
     // Check the header stats carry the new lap, not the page-load one

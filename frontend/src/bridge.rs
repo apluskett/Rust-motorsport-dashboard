@@ -377,7 +377,10 @@ fn recommendations(record: &Record) -> (Recommendation, Recommendation) {
 
     let pct = |p: f64| Some((p * 100.0).round().clamp(0.0, 100.0) as u8);
 
-    let offensive = if best.label == baseline.label {
+    // Compare the numbers, not the labels: a gain this small is a tie, and
+    // a tie means the current plan is as good as anything tested.
+    let gain = baseline.expected_position - best.expected_position;
+    let offensive = if best.label == baseline.label || gain < 0.05 {
         Recommendation {
             text: format!(
                 "Hold the current plan. Nothing tested beats {}.",
@@ -390,7 +393,7 @@ fn recommendations(record: &Record) -> (Recommendation, Recommendation) {
             text: format!(
                 "{} gains {:.1} places over {}.",
                 best.label,
-                baseline.expected_position - best.expected_position,
+                gain,
                 baseline.label.to_lowercase()
             ),
             confidence_pct: pct(best.win_probability),
@@ -400,6 +403,11 @@ fn recommendations(record: &Record) -> (Recommendation, Recommendation) {
     let defensive = if options.len() < 2 || worst.label == best.label {
         Recommendation {
             text: "Only one strategy tested; nothing to compare against.".into(),
+            confidence_pct: None,
+        }
+    } else if worst.expected_position - best.expected_position < 0.05 {
+        Recommendation {
+            text: "Every option tested finishes about the same.".into(),
             confidence_pct: None,
         }
     } else {
@@ -1118,7 +1126,7 @@ mod tests {
                       "outcome": null}}"#;
 
         let html = render(board).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
         assert!(html.contains("3 / 71"));
         assert!(html.contains("Safety car"));
         assert!(html.contains("Paused under the safety car"));
@@ -1131,7 +1139,7 @@ mod tests {
     #[test]
     fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 7);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
         assert!(html.contains("12 / 71"));
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"car-feed\""));

@@ -110,25 +110,51 @@ fn apply(grid: &[DriverState], focus: u32, change: Change, pit_loss_s: f64) -> V
     grid
 }
 
+fn is_dry(compound: Compound) -> bool {
+    matches!(compound, Compound::Soft | Compound::Medium | Compound::Hard)
+}
+
+/// Whether a candidate is worth simulating for this car.
+///
+/// - A car that hasn't stopped yet in a dry race must still use a second
+///   dry compound, so staying out, or pitting for the compound it is
+///   already on, would end in a disqualification.
+/// - A car with no stops left would run exactly the same race whether it
+///   "stays out" or leaves it to the engine, so the duplicate is dropped
+///   rather than shown as a 0.0-place gain.
+fn allowed(car: &DriverState, change: Change, stops_made: u32) -> bool {
+    let owes_stop = stops_made == 0 && is_dry(car.compound);
+    match change {
+        Change::StayOut => !owes_stop && car.pit_stops_remaining > 0,
+        Change::PitNow(compound) => !(owes_stop && compound == car.compound),
+        Change::EngineChoice => true,
+    }
+}
+
 /// Simulates every candidate strategy for `focus` and reports how each one
 /// turns out. Sorted by expected finishing position, best first — the same
-/// convention the runner uses for its predictions.
+/// convention the runner uses for its predictions. `stops_made` is how
+/// many times the car has already pitted this race.
 pub fn compare(
     grid: &[DriverState],
     config: &SimConfig,
     focus: u32,
+    stops_made: u32,
 ) -> Result<Vec<StrategyOption>, String> {
-    if !grid.iter().any(|car| car.driver_number == focus) {
+    let Some(car) = grid.iter().find(|car| car.driver_number == focus) else {
         return Err(format!("driver {focus} is not in the grid"));
-    }
+    };
 
     let mut options = Vec::with_capacity(CANDIDATES.len());
 
-    for candidate in &CANDIDATES {
+    for candidate in CANDIDATES
+        .iter()
+        .filter(|c| allowed(car, c.change, stops_made))
+    {
         let adjusted = apply(grid, focus, candidate.change, config.pit_loss_s);
 
-        let result = simulate(&adjusted, config)
-            .map_err(|error| format!("{}: {error}", candidate.label))?;
+        let result =
+            simulate(&adjusted, config).map_err(|error| format!("{}: {error}", candidate.label))?;
 
         let outcome = result
             .drivers
@@ -187,13 +213,34 @@ mod tests {
 
     #[test]
     fn every_candidate_gets_an_option() {
-        let options = compare(&grid(), &config(), 44).expect("compare succeeds");
+        let options = compare(&grid(), &config(), 44, 1).expect("compare succeeds");
         assert_eq!(options.len(), CANDIDATES.len());
     }
 
     #[test]
+    fn a_car_that_owes_its_stop_is_never_told_to_stay_out() {
+        // On mediums, no stop made: staying out or pitting for mediums
+        // again would break the two-compound rule.
+        let options = compare(&grid(), &config(), 44, 0).expect("compare succeeds");
+        let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+
+        assert!(!labels.contains(&"Stay out"));
+        assert!(!labels.contains(&"Pit now, medium"));
+        assert!(labels.contains(&"Pit now, hard"));
+    }
+
+    #[test]
+    fn no_duplicate_stay_out_when_no_stops_are_left() {
+        let mut grid = grid();
+        grid[1].pit_stops_remaining = 0;
+        let options = compare(&grid, &config(), 44, 1).expect("compare succeeds");
+
+        assert!(options.iter().all(|o| o.label != "Stay out"));
+    }
+
+    #[test]
     fn options_are_sorted_best_first() {
-        let options = compare(&grid(), &config(), 44).expect("compare succeeds");
+        let options = compare(&grid(), &config(), 44, 1).expect("compare succeeds");
 
         for pair in options.windows(2) {
             assert!(pair[0].expected_position <= pair[1].expected_position);
@@ -202,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_driver_outside_the_grid_is_an_error() {
-        assert!(compare(&grid(), &config(), 99).is_err());
+        assert!(compare(&grid(), &config(), 99, 1).is_err());
     }
 
     #[test]

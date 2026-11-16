@@ -34,9 +34,9 @@ use tokio::sync::{RwLock, watch};
 use super::grid::{GridDriver, build_grid};
 use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use crate::app::AppState;
-use crate::strategy::{self, StrategyOption};
 use crate::race_state::live::LiveRace;
 use crate::race_state::state::FlagState;
+use crate::strategy::{self, StrategyOption};
 
 const MODEL_VERSION: &str = "tyre-model-v1";
 
@@ -374,7 +374,7 @@ pub fn board_record(
         excluded: ran.map_or_else(Vec::new, |r| r.excluded.clone()),
         predictions: ran.map_or_else(Vec::new, |r| r.predictions.clone()),
         focus,
-        strategy: Vec::new(),
+        strategy: ran.map_or_else(Vec::new, |r| r.strategy.clone()),
     }
 }
 
@@ -402,13 +402,20 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
     // simulation per candidate, which at ~25ms a run is well inside the
     // delivery budget.
     let strategy = match settings.focus_driver {
-        Some(driver) => match strategy::compare(&plan.grid, &config, driver) {
-            Ok(options) => options,
-            Err(error) => {
-                eprintln!("Strategy comparison skipped: {error}");
-                Vec::new()
+        Some(driver) => {
+            let stops_made = inputs
+                .drivers
+                .iter()
+                .find(|d| d.driver_number == driver)
+                .map_or(0, |d| d.pit_stops);
+            match strategy::compare(&plan.grid, &config, driver, stops_made) {
+                Ok(options) => options,
+                Err(error) => {
+                    eprintln!("Strategy comparison skipped: {error}");
+                    Vec::new()
+                }
             }
-        },
+        }
         None => Vec::new(),
     };
 

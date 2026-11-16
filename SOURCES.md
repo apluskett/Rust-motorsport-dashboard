@@ -328,3 +328,15 @@ the format and the explanation requirement.
   the two panels say different things. Confidence is that line's own win
   probability, not a separate model output
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
+
+## PR #35 review fixes — strategy candidates, runner wiring, panel ties
+- **Source:** Claude, at Alex's request
+- **What it's for:** `backend/src/simulation/runner.rs`: board records carry
+  the latest strategy comparison (they sent an empty list every 250 ms, so
+  the panels kept resetting to "pending"), and the runner passes the focus
+  car's stops made into the comparison. `backend/src/strategy.rs`: drops
+  "Stay out" and same-compound "Pit now" for a car that still owes its
+  two-compound stop, and drops "Stay out" when it would be identical to the
+  engine's own plan. `frontend/src/bridge.rs`: ties (< 0.05 places) read as
+  "hold" / "about the same" instead of "gains 0.0 places"
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
