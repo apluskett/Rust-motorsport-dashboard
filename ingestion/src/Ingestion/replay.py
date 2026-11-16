@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         p.add_argument(
             "--url",
-            default=os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest"),
+            default=os.environ.get("BACKEND_WS_URL", "ws://localhost:3000/ingest"),
         )
     args = parser.parse_args(argv)
 

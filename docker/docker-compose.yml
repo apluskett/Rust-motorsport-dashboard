@@ -64,7 +64,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-msd}:${POSTGRES_PASSWORD:-msd_dev_password}@db:5432/${POSTGRES_DB:-motorsport}
       RUST_LOG: ${RUST_LOG:-info}
-      BIND_ADDR: 0.0.0.0:3369
+      BIND_ADDR: 0.0.0.0:3000
       # Simulation runner (backend/src/simulation/runner.rs).
       FOCUS_DRIVER: ${FOCUS_DRIVER:-}
       SIM_ITERATIONS: ${SIM_ITERATIONS:-10000}
@@ -73,12 +73,12 @@ services:
       # predictions.jsonl lands here.
       - backenddata:/data
     ports:
-      - "${BACKEND_PORT:-3369}:3369"
+      - "${BACKEND_PORT:-3000}:3000"
     healthcheck:
       # The /health route. depends_on alone only waits for a container to
       # START, not to be ready — without this, ingestion races the backend
       # and fails to connect on a cold boot.
-      test: ["CMD", "curl", "-fsS", "http://localhost:3369/health"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -100,12 +100,12 @@ services:
       backend:
         condition: service_healthy
     environment:
-      BACKEND_WS_URL: ws://backend:3369/ws
-      BACKEND_HTTP_URL: http://backend:3369
+      BACKEND_WS_URL: ws://backend:3000/ws
+      BACKEND_HTTP_URL: http://backend:3000
       RUST_LOG: ${RUST_LOG:-info}
-      BIND_ADDR: 0.0.0.0:3000
+      BIND_ADDR: 0.0.0.0:3369
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "${FRONTEND_PORT:-3369}:3369"
     profiles: ["frontend"]
 
   ingestion:
@@ -122,7 +122,7 @@ services:
       backend:
         condition: service_healthy
     environment:
-      BACKEND_WS_URL: ws://backend:3369/ingest
+      BACKEND_WS_URL: ws://backend:3000/ingest
       FASTF1_CACHE: /cache
       # Optional: F1 account for an authenticated feed and archive replays.
       F1_USERNAME: ${F1_USERNAME:-}

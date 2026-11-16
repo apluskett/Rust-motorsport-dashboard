@@ -62,9 +62,9 @@ COPY --from=builder /build/target/release/backend /usr/local/bin/backend
 
 USER msd
 
-ENV BIND_ADDR=0.0.0.0:3369
+ENV BIND_ADDR=0.0.0.0:3000
 # One JSON line per Monte Carlo run (see backend/src/simulation/runner.rs).
 ENV PREDICTIONS_FILE=/data/predictions.jsonl
-EXPOSE 3369
+EXPOSE 3000
 
 CMD ["/usr/local/bin/backend"]

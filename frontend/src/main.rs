@@ -31,7 +31,7 @@ fn app() -> Router {
 
 #[tokio::main]
 async fn main() {
-    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
+    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
 
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -41,7 +41,7 @@ async fn main() {
 
     // Predictions from the backend, rendered to HTML for the browsers.
     let backend_url =
-        std::env::var("BACKEND_WS_URL").unwrap_or_else(|_| "ws://localhost:3369/ws".to_string());
+        std::env::var("BACKEND_WS_URL").unwrap_or_else(|_| "ws://localhost:3000/ws".to_string());
     let live = bridge::Live::new();
     bridge::spawn(backend_url, live.clone());
 

@@ -9,7 +9,7 @@ EXAMPLES = Path(__file__).parents[3] / "contracts" / "examples"
 SESSION = EXAMPLES / "session_start.json"
 TIMING = EXAMPLES / "timing_update.json"
 
-BACKEND_WS_URL = os.environ.get("BACKEND_WS_URL", "ws://localhost:3369/ingest")
+BACKEND_WS_URL = os.environ.get("BACKEND_WS_URL", "ws://localhost:3000/ingest")
 
 async def main():
     async with websockets.connect(BACKEND_WS_URL) as ws:

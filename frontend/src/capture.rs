@@ -34,7 +34,7 @@ impl Capture {
                     .ok()
                     .map(|ws| http_base(&ws))
             })
-            .unwrap_or_else(|| "http://localhost:3369".to_owned());
+            .unwrap_or_else(|| "http://localhost:3000".to_owned());
         Self::new(&base)
     }
 
@@ -79,7 +79,7 @@ impl Capture {
     }
 }
 
-/// `ws://backend:3369/ws` -> `http://backend:3369`.
+/// `ws://backend:3000/ws` -> `http://backend:3000`.
 fn http_base(ws_url: &str) -> String {
     let url = if let Some(rest) = ws_url.strip_prefix("wss://") {
         format!("https://{rest}")
@@ -149,16 +149,16 @@ mod tests {
 
     #[test]
     fn http_base_comes_from_the_ws_url() {
-        assert_eq!(http_base("ws://backend:3369/ws"), "http://backend:3369");
+        assert_eq!(http_base("ws://backend:3000/ws"), "http://backend:3000");
         assert_eq!(http_base("wss://example.org/ws/"), "https://example.org");
-        assert_eq!(http_base("ws://localhost:3369"), "http://localhost:3369");
+        assert_eq!(http_base("ws://localhost:3000"), "http://localhost:3000");
     }
 
     #[test]
     fn capture_url_has_one_slash() {
         assert_eq!(
-            Capture::new("http://backend:3369/").url,
-            "http://backend:3369/snapshots"
+            Capture::new("http://backend:3000/").url,
+            "http://backend:3000/snapshots"
         );
     }
 
