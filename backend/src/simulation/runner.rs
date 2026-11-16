@@ -10,8 +10,11 @@
 //!    predictions file, a broadcast to every browser on `/ws`, and a row in
 //!    `prediction_runs` + `position_predictions`.
 //!
-//! A run that can't happen (no lap times yet, say) is logged and skipped;
-//! a failure in any one output never stops the others or the next run.
+//! A run that can't happen (no lap times yet, or every lap so far run
+//! behind a safety car) still sends browsers a `board` record: the timing
+//! board, flag and focus car with no predictions, plus why they're paused,
+//! so the dashboard keeps moving. Board records skip the file and database.
+//! A failure in any one output never stops the others or the next run.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -104,8 +107,12 @@ pub struct Focus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PredictionRecord {
+    /// `prediction` for a simulation run, `board` when there isn't one.
     #[serde(rename = "type")]
     pub kind: &'static str,
+    /// On a `board` record: why there are no predictions, for the dashboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     pub generated_at_ms: u64,
     /// The live race version this run used.
     pub state_version: u64,
@@ -208,7 +215,8 @@ impl RunInputs {
     }
 }
 
-pub fn focus_view(board: &[BoardRow], result: &SimResult, driver: u32) -> Option<Focus> {
+/// Our car and its neighbours; `outcome` only when there was a run.
+pub fn focus_view(board: &[BoardRow], result: Option<&SimResult>, driver: u32) -> Option<Focus> {
     let at = board.iter().position(|r| r.driver_number == driver)?;
     let ours = &board[at];
     let neighbour = |other: &BoardRow| Neighbour {
@@ -228,12 +236,68 @@ pub fn focus_view(board: &[BoardRow], result: &SimResult, driver: u32) -> Option
             .filter(running)
             .map(neighbour),
         behind: board.get(at + 1).filter(running).map(neighbour),
-        outcome: result
-            .drivers
-            .iter()
-            .find(|o| o.driver_number == driver)
-            .cloned(),
+        outcome: result.and_then(|r| {
+            r.drivers
+                .iter()
+                .find(|o| o.driver_number == driver)
+                .cloned()
+        }),
     })
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// What the dashboard says instead of predictions when a run can't happen.
+pub fn pause_message(track_status: FlagState, reason: &str) -> String {
+    let flag = match track_status {
+        FlagState::SafetyCar => Some("the safety car"),
+        FlagState::Vsc | FlagState::VscEnding => Some("the virtual safety car"),
+        FlagState::Red => Some("a red flag"),
+        _ => None,
+    };
+    match flag {
+        Some(flag) => format!(
+            "Paused under {flag}: laps behind it aren't race pace. \
+             Predictions resume after green-flag laps."
+        ),
+        None => format!("Predictions paused: {reason}."),
+    }
+}
+
+/// The live board with no simulation: sent when `run_once` can't run, so
+/// browsers still see positions, gaps, tyres and the flag.
+pub fn board_only(inputs: RunInputs, settings: &RunnerSettings, reason: &str) -> PredictionRecord {
+    let focus = settings
+        .focus_driver
+        .and_then(|n| focus_view(&inputs.board, None, n));
+    PredictionRecord {
+        kind: "board",
+        paused: Some(pause_message(inputs.track_status, reason)),
+        generated_at_ms: now_ms(),
+        state_version: inputs.version,
+        session_id: inputs.session_id,
+        event_name: inputs.event_name,
+        session_type: inputs.session_type,
+        lap: inputs.leader_laps,
+        total_laps: inputs.total_laps,
+        track_status: inputs.track_status,
+        laps_remaining: inputs
+            .total_laps
+            .map_or(0, |t| t.saturating_sub(inputs.leader_laps)),
+        iterations: 0,
+        model_version: MODEL_VERSION,
+        sim_ms: 0.0,
+        board: inputs.board,
+        assumptions: Vec::new(),
+        excluded: Vec::new(),
+        predictions: Vec::new(),
+        focus,
+    }
 }
 
 /// One run, start to finish. Pure apart from the simulation's CPU time:
@@ -254,14 +318,12 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
 
     let focus = settings
         .focus_driver
-        .and_then(|n| focus_view(&inputs.board, &result, n));
+        .and_then(|n| focus_view(&inputs.board, Some(&result), n));
 
     Ok(PredictionRecord {
         kind: "prediction",
-        generated_at_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0),
+        paused: None,
+        generated_at_ms: now_ms(),
         state_version: inputs.version,
         session_id: inputs.session_id,
         event_name: inputs.event_name,
@@ -293,6 +355,8 @@ pub async fn run(state: AppState, settings: RunnerSettings, mut trigger: watch::
         let _ = trigger.borrow_and_update();
         let inputs = RunInputs::from_live(&*state.live.read().await);
 
+        // Kept for the board-only record if the run can't happen.
+        let fallback = inputs.clone();
         let job_settings = Arc::clone(&settings);
         let outcome = tokio::task::spawn_blocking(move || run_once(inputs, &job_settings)).await;
         match outcome {
@@ -304,8 +368,9 @@ pub async fn run(state: AppState, settings: RunnerSettings, mut trigger: watch::
                 // Log each new reason once, not on every update.
                 if last_skip.as_deref() != Some(reason.as_str()) {
                     println!("Simulation skipped: {reason}");
-                    last_skip = Some(reason);
+                    last_skip = Some(reason.clone());
                 }
+                publish(&state, &settings, board_only(fallback, &settings, &reason)).await;
             }
             Err(join_error) => eprintln!("Simulation task failed: {join_error}"),
         }
@@ -322,6 +387,16 @@ async fn publish(state: &AppState, settings: &RunnerSettings, record: Prediction
             return;
         }
     };
+
+    *state.latest_prediction.write().await = Some(Arc::clone(&json));
+    // An error here only means no browser is connected.
+    let _ = state.predictions.send(Arc::clone(&json));
+
+    // A board record has no predictions: browsers only, no file or database.
+    if record.kind != "prediction" {
+        return;
+    }
+
     println!(
         "Prediction: lap {}/{} ({} left), {} cars, {:.0} ms, leader #{}",
         record.lap,
@@ -334,10 +409,6 @@ async fn publish(state: &AppState, settings: &RunnerSettings, record: Prediction
             .first()
             .map_or("?".into(), |d| d.driver_number.to_string()),
     );
-
-    *state.latest_prediction.write().await = Some(Arc::clone(&json));
-    // An error here only means no browser is connected.
-    let _ = state.predictions.send(Arc::clone(&json));
 
     if let Some(path) = settings.output_path.clone() {
         let line = Arc::clone(&json);
@@ -536,6 +607,48 @@ mod tests {
         live.session.as_mut().unwrap().total_laps = None;
         let err = run_once(RunInputs::from_live(&live), &settings(None)).unwrap_err();
         assert!(err.contains("total laps"), "{err}");
+    }
+
+    #[test]
+    fn board_only_keeps_the_live_board_without_predictions() {
+        let mut inputs = RunInputs::from_live(&live_race());
+        inputs.track_status = FlagState::SafetyCar;
+        let record = board_only(inputs, &settings(Some(44)), "no clean lap times yet");
+
+        assert_eq!(record.kind, "board");
+        assert!(record.predictions.is_empty());
+        assert_eq!(record.board.len(), 3);
+        assert_eq!(record.lap, 30);
+        assert_eq!(record.laps_remaining, 41);
+        let paused = record.paused.clone().unwrap();
+        assert!(paused.contains("safety car"), "{paused}");
+
+        // Our car and its neighbours, but no outcome without a run.
+        let focus = record.focus.clone().unwrap();
+        assert_eq!(focus.position, Some(2));
+        assert_eq!(focus.ahead.unwrap().driver_number, 4);
+        assert!(focus.outcome.is_none());
+
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["type"], "board");
+        assert_eq!(json["track_status"], "safety_car");
+    }
+
+    #[test]
+    fn pause_message_names_the_flag_or_falls_back_to_the_reason() {
+        assert!(pause_message(FlagState::Vsc, "x").contains("virtual safety car"));
+        assert!(pause_message(FlagState::Red, "x").contains("red flag"));
+        assert_eq!(
+            pause_message(FlagState::Green, "no clean lap times yet"),
+            "Predictions paused: no clean lap times yet."
+        );
+    }
+
+    #[test]
+    fn prediction_records_carry_no_pause_field() {
+        let record = run_once(RunInputs::from_live(&live_race()), &settings(None)).unwrap();
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json.get("paused").is_none());
     }
 
     #[test]

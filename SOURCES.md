@@ -183,3 +183,20 @@ the format and the explanation requirement.
   `templates/snapshot.rs` and `dashboard.css`; adds `reqwest` (no TLS) to
   the frontend
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/24)>
+
+## Live board during a safety car (post-beta fix)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** When the Monte Carlo run can't happen (no clean lap
+  times yet, or every lap so far ran behind a safety car, VSC or red
+  flag), the runner used to log the skip and send nothing, so the
+  dashboard froze until the first green-flag lap (lap 6 of the São Paulo
+  replay). The runner now sends browsers a `board` record instead: the
+  live timing board, flag and focus car with no predictions, plus a
+  `paused` message saying why (e.g. "Paused under the safety car").
+  Board records go to `/ws` only, not the predictions file or the
+  database. The frontend bridge renders them like predictions and shows
+  the message in the predictions panel. Touches
+  `backend/src/simulation/runner.rs`, `frontend/src/bridge.rs`,
+  `live_updates.rs`, `view.rs`, `templates/predictions.rs` and
+  `templates/layout.rs`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/28)>

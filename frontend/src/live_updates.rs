@@ -4,9 +4,9 @@ use crate::templates::{header, panels, predictions};
 use crate::view::{DashboardView, PlacePrediction};
 
 // Generate updated HTML for the probability table
-pub fn probability_update(data: &[PlacePrediction]) -> Markup {
+pub fn probability_update(data: &[PlacePrediction], note: Option<&str>) -> Markup {
     // Reuse the existing probability table template
-    let panel = predictions::place_predictions(data).into_string();
+    let panel = predictions::place_predictions(data, note).into_string();
 
     // Tell htmx to replace the current predictions panel
     let updated_panel = panel.replacen("<section", "<section hx-swap-oob=\"true\"", 1);
@@ -52,7 +52,7 @@ pub fn race_info_update(view: &DashboardView) -> Markup {
 
 // Combine every live panel into one WebSocket HTML message
 pub fn dashboard_update(view: &DashboardView) -> Markup {
-    let predictions = probability_update(&view.predictions);
+    let predictions = probability_update(&view.predictions, view.predictions_note.as_deref());
     let track_map = track_map_update(view);
     let race_info = race_info_update(view);
 
@@ -74,7 +74,7 @@ mod tests {
     fn probability_fragment_targets_predictions() {
         let view = DashboardView::sample();
 
-        let html = probability_update(&view.predictions).into_string();
+        let html = probability_update(&view.predictions, None).into_string();
 
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("hx-swap-oob=\"true\""));
@@ -90,7 +90,7 @@ mod tests {
             probability_pct: 72.0,
         }];
 
-        let html = probability_update(&predictions).into_string();
+        let html = probability_update(&predictions, None).into_string();
 
         assert!(html.contains("72%"));
         assert!(html.contains("P1"));
