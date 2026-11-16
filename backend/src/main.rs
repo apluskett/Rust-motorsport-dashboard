@@ -6,6 +6,7 @@ mod db_writer;
 mod race_state;
 mod simulation;
 mod snapshots;
+mod strategy;
 
 use crate::app::AppState;
 use crate::race_state::live::LiveError;
