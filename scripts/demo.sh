@@ -11,7 +11,8 @@ export DATABASE_URL=postgres://msd:msd_dev_password@localhost:5432/motorsport
 # Stop the backend and frontend when the script exits (Ctrl+C included).
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
-docker compose -f docker/docker-compose.yml up -d db
+if command -v docker >/dev/null; then COMPOSE="docker compose"; else COMPOSE="podman compose"; fi
+$COMPOSE -f docker/docker-compose.yml up -d db
 
 (cd backend && FOCUS_DRIVER="$FOCUS" cargo run) > /tmp/demo-backend.log 2>&1 &
 (cd frontend && cargo run) > /tmp/demo-frontend.log 2>&1 &
