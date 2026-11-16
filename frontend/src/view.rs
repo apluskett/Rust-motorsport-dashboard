@@ -28,8 +28,9 @@ pub struct DashboardView {
     pub tower: Vec<TowerRow>,
     /// Our car's sector times. `None` without a focus car or timing.
     pub sectors: Option<SectorTimes>,
-    /// Circuit drawn in the track map.
-    pub track: &'static TrackOutline,
+    /// Circuit drawn in the track map; `None` when we have no outline for
+    /// it (or don't know the circuit yet), which shows no map.
+    pub track: Option<&'static TrackOutline>,
     pub cars_on_track: Vec<TrackCar>,
     pub offensive: Recommendation,
     pub defensive: Recommendation,
@@ -242,7 +243,7 @@ impl DashboardView {
                 neutralised: None,
                 note: None,
             }),
-            track: track::interlagos(),
+            track: Some(track::interlagos()),
             cars_on_track: [
                 (1, "P1", 0.71, CarRole::Other),
                 (2, "P2", 0.64, CarRole::Other),

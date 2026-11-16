@@ -340,3 +340,16 @@ the format and the explanation requirement.
   engine's own plan. `frontend/src/bridge.rs`: ties (< 0.05 places) read as
   "hold" / "about the same" instead of "gains 0.0 places"
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
+
+## Track map picked from the session's circuit
+- **Source:** Claude, at Alex's request
+- **What it's for:** The map was hard-wired to Interlagos. `frontend/src/track.rs`
+  `for_event` picks the outline from the session's event name, and a circuit
+  with no outline shows no map rather than the wrong one (`view.track` is now
+  optional). `frontend/src/bridge.rs` remembers the current circuit so a page
+  load draws the right map; the car feed carries `data-circuit` and the page
+  script (`layout.rs`) reloads once when the live circuit no longer matches
+  the map on screen (at most once every 10 s, so it can't loop). Needed for
+  the Las Vegas live test; the Vegas outline itself still has to be built
+  with `scripts/build_track_outline.py` and added to `OUTLINES`
+- **PR:** TBD

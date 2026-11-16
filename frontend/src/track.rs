@@ -182,6 +182,23 @@ pub fn interlagos() -> &'static TrackOutline {
     &TRACK
 }
 
+/// Outlines we have, and words that pick each out of the session's
+/// event name ("São Paulo Grand Prix"). Add a circuit by building its
+/// outline with `scripts/build_track_outline.py` and adding a line here.
+type Outline = fn() -> &'static TrackOutline;
+
+const OUTLINES: &[(&[&str], Outline)] = &[(&["são paulo", "sao paulo", "brazil"], interlagos)];
+
+/// The outline for an event, or `None` for a circuit we have no outline
+/// for: no map beats the wrong one.
+pub fn for_event(event_name: &str) -> Option<&'static TrackOutline> {
+    let name = event_name.to_lowercase();
+    OUTLINES
+        .iter()
+        .find(|(words, _)| words.iter().any(|w| name.contains(w)))
+        .map(|(_, outline)| outline())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +280,19 @@ mod tests {
         t.rotation_deg = 90.0;
         let [x, y] = t.feed_point(10.0, 0.0);
         assert!(x.abs() < 1e-9 && (y + 10.0).abs() < 1e-9, "{x} {y}");
+    }
+
+    #[test]
+    fn events_pick_their_outline_and_unknown_circuits_get_none() {
+        assert!(std::ptr::eq(
+            for_event("São Paulo Grand Prix").unwrap(),
+            interlagos()
+        ));
+        assert!(std::ptr::eq(
+            for_event("SAO PAULO GRAND PRIX").unwrap(),
+            interlagos()
+        ));
+        assert!(for_event("Monaco Grand Prix").is_none());
     }
 
     #[test]

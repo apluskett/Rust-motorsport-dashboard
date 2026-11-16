@@ -29,7 +29,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
 use crate::replay::{Replay, ReplayBuffer, Update};
-use crate::track::TrackOutline;
+use crate::track::{self, TrackOutline};
 use crate::view::{
     CarRole, DashboardView, Gap, PlacePrediction, Recommendation, SectorCell, SectorTimes,
     TimeMark, TowerRow, TrackCar,
@@ -51,6 +51,9 @@ const RESUME_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Live {
     updates: broadcast::Sender<Update>,
     history: Arc<Mutex<ReplayBuffer>>,
+    /// Circuit of the latest update, so a page load draws the map the
+    /// live feed is for (see `car_feed`'s `data-circuit`).
+    track: Arc<std::sync::RwLock<Option<&'static TrackOutline>>>,
 }
 
 impl Live {
@@ -58,7 +61,18 @@ impl Live {
         Self {
             updates: broadcast::channel(16).0,
             history: Arc::new(Mutex::new(ReplayBuffer::new(100))),
+            track: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    /// The circuit the live feed is at; `None` before any update or for a
+    /// circuit with no outline.
+    pub fn track(&self) -> Option<&'static TrackOutline> {
+        *self.track.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_track(&self, track: Option<&'static TrackOutline>) {
+        *self.track.write().unwrap_or_else(|e| e.into_inner()) = track;
     }
 
     // Store updates and broadcast them in sequence order.
@@ -118,7 +132,10 @@ async fn run(url: String, live: Live) {
                 while let Some(message) = stream.next().await {
                     match message {
                         Ok(BackendMessage::Text(text)) => {
-                            if let Some(html) = render(text.as_str()) {
+                            if let Some((html, track)) = render_with_track(text.as_str()) {
+                                // Before publishing, so a page loaded in
+                                // reply to this update draws its circuit.
+                                live.set_track(track);
                                 live.publish(html).await;
                             }
                         }
@@ -328,6 +345,8 @@ struct Record {
     lap: u32,
 
     total_laps: Option<u32>,
+    /// "São Paulo Grand Prix": picks the track map (`track::for_event`).
+    event_name: Option<String>,
     session_type: Option<String>,
     /// `green`, `safety_car`, ... (the backend's `FlagState`).
     track_status: Option<String>,
@@ -493,7 +512,13 @@ struct Neighbour {
 /// A backend message as dashboard HTML; `None` for anything that isn't a
 /// prediction or a board (the backend's `hello`) or doesn't parse. A board
 /// is the live race with no simulation (e.g. under a safety car).
+#[cfg(test)]
 pub fn render(json: &str) -> Option<String> {
+    render_with_track(json).map(|(html, _)| html)
+}
+
+/// `render`, plus the circuit outline the update is for.
+fn render_with_track(json: &str) -> Option<(String, Option<&'static TrackOutline>)> {
     let record: Record = match serde_json::from_str(json) {
         Ok(record) => record,
 
@@ -507,14 +532,16 @@ pub fn render(json: &str) -> Option<String> {
         return None;
     }
 
-    Some(dashboard_update(&to_view(&record)).into_string())
+    let view = to_view(&record);
+    Some((dashboard_update(&view).into_string(), view.track))
 }
 
 /// The page before any prediction arrives: empty live panels, so nothing
 /// made up is ever shown as live.
-pub fn waiting_view(ws_url: &str) -> DashboardView {
+pub fn waiting_view(ws_url: &str, track: Option<&'static TrackOutline>) -> DashboardView {
     let mut view = blank_view();
     view.ws_url = Some(ws_url.to_owned());
+    view.track = track;
 
     view
 }
@@ -523,6 +550,7 @@ pub fn waiting_view(ws_url: &str) -> DashboardView {
 /// name, the circuit and the snapshot buttons remain.
 fn blank_view() -> DashboardView {
     DashboardView {
+        track: None,
         lap: 0,
         total_laps: 0,
         tyres: None,
@@ -560,7 +588,10 @@ fn to_view(record: &Record) -> DashboardView {
     view.predictions = place_predictions(record);
     view.field = field_predictions(record);
     view.predictions_note = record.paused.clone();
-    view.cars_on_track = cars_on_track(record, view.track);
+    view.track = record.event_name.as_deref().and_then(track::for_event);
+    view.cars_on_track = view
+        .track
+        .map_or_else(Vec::new, |track| cars_on_track(record, track));
     view.tower = tower(record);
     view.sectors = sector_times(record);
 
@@ -1084,6 +1115,7 @@ mod tests {
 
         format!(
             r#"{{"type": "prediction", "lap": 12, "total_laps": 71,
+                "event_name": "São Paulo Grand Prix",
                 "track_status": "{status}", "session_type": "R",
                 "sim_ms": 41.0,
                 "board": [
@@ -1223,6 +1255,7 @@ mod tests {
     #[test]
     fn live_positions_place_cars_and_retired_or_off_track_cars_are_removed() {
         let board = r#"{"type": "board", "lap": 20, "total_laps": 71,
+            "event_name": "São Paulo Grand Prix",
             "board": [
               {"driver_number": 4, "code": "NOR", "position": 1,
                "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true,
@@ -1417,7 +1450,7 @@ mod tests {
 
     #[test]
     fn waiting_page_shows_no_made_up_numbers() {
-        let view = waiting_view("/ws");
+        let view = waiting_view("/ws", None);
 
         assert!(view.predictions.is_empty() && view.cars_on_track.is_empty());
         assert!(view.gap_ahead.is_none() && view.gap_behind.is_none() && view.tyres.is_none());

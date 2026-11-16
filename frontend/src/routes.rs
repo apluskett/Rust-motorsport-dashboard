@@ -1,5 +1,6 @@
 use axum::{
     Router,
+    extract::State,
     routing::{get, post},
 };
 use maud::Markup;
@@ -23,9 +24,14 @@ fn debug_mode() -> bool {
 }
 
 // Render the dashboard; live panels fill in as updates arrive
-async fn dashboard() -> Markup {
-    let ws_url = if debug_mode() { TEST_WS } else { LIVE_WS };
-    templates::dashboard_page(&bridge::waiting_view(ws_url))
+async fn dashboard(State(live): State<Live>) -> Markup {
+    // The simulated feed (DASHBOARD_DEBUG) always runs on the sample track.
+    let (ws_url, track) = if debug_mode() {
+        (TEST_WS, Some(crate::track::interlagos()))
+    } else {
+        (LIVE_WS, live.track())
+    };
+    templates::dashboard_page(&bridge::waiting_view(ws_url, track))
 }
 
 // Configure dashboard routes and static assets

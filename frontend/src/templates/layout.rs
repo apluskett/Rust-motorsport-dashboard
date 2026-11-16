@@ -372,11 +372,27 @@ const CAR_MAP_JS: &str = r#"
         requestAnimationFrame(frame);
     }
 
+    // The map is drawn once, with the page. When the live session is at a
+    // different circuit (a new session started), reload: the server draws
+    // the page with the circuit it is getting data for. At most once every
+    // 10 s, so a mismatch the reload can't fix doesn't loop.
+    function wrongCircuit(feed) {
+        const map = document.getElementById("track-map");
+        if (!map || (feed.dataset.circuit || "") === (map.dataset.circuit || "")) return false;
+        let last = 0;
+        try { last = Number(sessionStorage.getItem("map-reload")) || 0; } catch (e) {}
+        if (Date.now() - last < 10000) return false;
+        try { sessionStorage.setItem("map-reload", String(Date.now())); } catch (e) {}
+        location.reload();
+        return true;
+    }
+
     // Each live update swaps in a new #car-feed element.
     function read() {
         const feed = document.getElementById("car-feed");
         if (!feed || feed === lastFeed) return;
         lastFeed = feed;
+        if (wrongCircuit(feed)) return;
         try {
             apply(JSON.parse(feed.dataset.cars || "[]"));
         } catch (error) {

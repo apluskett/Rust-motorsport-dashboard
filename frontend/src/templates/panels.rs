@@ -106,8 +106,23 @@ fn map_delay_ms() -> u64 {
     *DELAY
 }
 
+/// The circuit name the page and the live feed compare (empty: no map).
+fn circuit(view: &DashboardView) -> &str {
+    view.track.map_or("", |t| t.circuit.as_str())
+}
+
 pub fn track_map(view: &DashboardView) -> Markup {
-    let track = view.track;
+    let Some(track) = view.track else {
+        return html! {
+            section.panel.track-map id=(ids::TRACK_MAP) data-circuit="" {
+                div.panel-head {
+                    h2.label { "Track map & on-track positions" }
+                }
+                p.label { "No track map for this circuit yet." }
+                (car_feed(view))
+            }
+        };
+    };
     let vb = track.view_box(0.06);
     // Marker sizes scale with the circuit so every track looks alike.
     let car_r = vb.span() * 0.016;
@@ -115,7 +130,7 @@ pub fn track_map(view: &DashboardView) -> Markup {
     let car_font = vb.span() * 0.038;
     let [sf_x, sf_y] = track.points[0];
     html! {
-        section.panel.track-map id=(ids::TRACK_MAP) {
+        section.panel.track-map id=(ids::TRACK_MAP) data-circuit=(track.circuit) {
             div.panel-head {
                 h2.label { "Track map & on-track positions" }
                 span.label {
@@ -159,10 +174,12 @@ pub fn track_map(view: &DashboardView) -> Markup {
 
 /// The cars' places for the page script, as JSON in a hidden element.
 /// Every live update replaces it; the track map itself is never resent.
+/// `data-circuit` names the circuit the update is for: when it differs
+/// from the one drawn, the page script reloads to draw the new one.
 pub fn car_feed(view: &DashboardView) -> Markup {
     let cars = serde_json::to_string(&view.cars_on_track).unwrap_or_else(|_| "[]".into());
     html! {
-        div #(ids::CAR_FEED) hidden data-cars=(cars) {}
+        div #(ids::CAR_FEED) hidden data-cars=(cars) data-circuit=(circuit(view)) {}
     }
 }
 
