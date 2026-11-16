@@ -24,7 +24,8 @@ pub fn timing_tower(view: &DashboardView) -> Markup {
                             th { "Car" }
                             th.num { "Gap" }
                             th.num { "Int" }
-                            th { "Tyre" }
+                            th.tyre { "Tyre" }
+                            th.num { "Laps" }
                         }
                     }
                     tbody {
@@ -42,13 +43,36 @@ pub fn timing_tower(view: &DashboardView) -> Markup {
                                         td.num { (row.interval) }
                                     }
                                 }
-                                td.tyre { (row.tyre.as_deref().unwrap_or("—")) }
+                                td.tyre { (tyre_badge(row.compound.as_deref())) }
+                                td.num.laps {
+                                    (row.tyre_laps.map_or("—".to_owned(), |n| n.to_string()))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// The compound's initial in its Pirelli colour (red soft, yellow medium,
+/// white hard, green inter, blue wet), like the broadcast tower.
+fn tyre_badge(compound: Option<&str>) -> Markup {
+    let Some(compound) = compound else {
+        return html! { "—" };
+    };
+    let class = match compound {
+        "SOFT" => "soft",
+        "MEDIUM" => "medium",
+        "HARD" => "hard",
+        "INTERMEDIATE" => "inter",
+        "WET" => "wet",
+        _ => "unknown",
+    };
+    let initial = compound.chars().next().unwrap_or('?');
+    html! {
+        span class=(format!("tyre-badge {class}")) title=(compound) { (initial) }
     }
 }
 
