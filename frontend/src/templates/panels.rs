@@ -94,7 +94,11 @@ pub fn track_map(view: &DashboardView) -> Markup {
         section.panel.track-map id=(ids::TRACK_MAP) {
             div.panel-head {
                 h2.label { "Track map & on-track positions" }
-                span.label { (track.circuit) }
+                span.label {
+                    (track.circuit)
+                    // Filled in by the page script once live positions arrive.
+                    span #map-delay {}
+                }
             }
             svg viewBox=(vb.attr()) preserveAspectRatio="xMidYMid meet" role="img"
                 aria-label=(format!("{} track map with car positions", track.circuit)) {

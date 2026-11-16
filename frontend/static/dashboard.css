@@ -155,6 +155,7 @@ body {
 }
 .start-finish { fill: var(--text); }
 .corner { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
+#map-delay:not(:empty)::before { content: " · "; }
 .car circle { stroke: var(--panel); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .car text { fill: var(--text); font-weight: 600; }
 .car-own circle { fill: var(--accent); }

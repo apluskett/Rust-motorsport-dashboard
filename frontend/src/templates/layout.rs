@@ -115,11 +115,18 @@ const WS_RESUME_JS: &str = r#"
 /// places (JSON, SVG units). This script keeps one dot per car number.
 ///
 /// Cars with a live position come with a short trail of timestamped
-/// samples. Those are played back on F1's own timeline, `data-delay` ms
-/// (MAP_DELAY_MS, default 1000) behind the newest sample, interpolating
-/// between real samples; by then the next sample has always arrived, so a
-/// car never stops to wait for data. The playback clock follows the data's
-/// pace, so a 10x replay plays at 10x.
+/// samples. Those are played back on F1's own timeline a steady delay
+/// behind live, interpolating between real samples. "Live" is estimated
+/// from the least-delayed recent arrivals (data can arrive late, never
+/// early) and the replay speed from several seconds of them; the playback
+/// clock is steered gently toward the delay, so it neither drifts behind
+/// nor runs into the newest data. A 10x replay plays at 10x.
+///
+/// The delay is `data-delay` ms (MAP_DELAY_MS, default 1000), or longer
+/// when the data needs it: if samples have been arriving up to 1.4 s old
+/// (they come in batches, a little late), a 1 s delay would leave cars
+/// waiting for data, so the delay holds at the stalest arrival of the last
+/// 20 s plus a margin. The map's header shows the delay in use.
 ///
 /// Cars placed by gap (no position feed) glide to each new place over
 /// about the time since the last update. Cars missing from an update
@@ -135,8 +142,27 @@ const CAR_MAP_JS: &str = r#"
     let playhead = null;
     let rate = 1; // F1 ms per wall ms (replay speed)
     let newest = null; // newest sample time received
-    let newestWall = 0; // when it arrived
+    let arrivals = []; // [wall ms, newest F1 ms] for the last few seconds
+    let delay = 1000; // wall ms behind live, in use
+    let needed = []; // [wall ms, how stale the data got before it] per arrival
     let lastFrame = null;
+    const WINDOW_MS = 8000; // arrivals used for live and speed estimates
+    const NEEDED_MS = 20000; // how long a stale arrival keeps the delay up
+    const MARGIN_MS = 100;
+    const STEER_MS = 1500; // how quickly the clock corrects toward its target
+
+    function showDelay() {
+        const label = document.getElementById("map-delay");
+        if (label) label.textContent = `${(delay / 1000).toFixed(1)} s behind live`;
+    }
+
+    // Where live is now, in F1 ms: the least-delayed recent arrival,
+    // carried forward at the replay speed.
+    function liveEdge(now) {
+        let edge = -Infinity;
+        for (const [wall, t] of arrivals) edge = Math.max(edge, t + (now - wall) * rate);
+        return edge;
+    }
 
     function addDot(group, number) {
         const r = Number(group.dataset.r);
@@ -166,7 +192,7 @@ const CAR_MAP_JS: &str = r#"
         const jump = Number(group.dataset.span) / 3;
         const seen = new Set();
 
-        // Advance the clock's view of the data.
+        // Update the clock's view of the data.
         let latest = null;
         for (const car of list) {
             const trail = car.trail || [];
@@ -175,19 +201,38 @@ const CAR_MAP_JS: &str = r#"
                 if (latest === null || t > latest) latest = t;
             }
         }
-        if (latest !== null) {
-            if (newest !== null && latest > newest && now > newestWall) {
-                const observed = (latest - newest) / (now - newestWall);
-                rate = Math.min(Math.max(rate * 0.7 + observed * 0.3, 0.2), 60);
+        if (latest !== null && (newest === null || latest > newest)) {
+            // A jump back in time or a long silence: a new replay. Start over.
+            if (newest !== null && arrivals.length
+                && now - arrivals[arrivals.length - 1][0] > WINDOW_MS) {
+                arrivals = [];
+                needed = [];
+                newest = null;
+                playhead = null;
             }
-            if (newest === null || latest > newest) {
-                newest = latest;
-                newestWall = now;
+            // Just before this arrival, the newest data was this stale:
+            // the delay must cover it or cars would have waited.
+            if (newest !== null && arrivals.length) {
+                needed.push([now, (liveEdge(now) - newest) / rate]);
             }
-            const behind = delayMs(group) * rate;
-            if (playhead === null || playhead < newest - 4 * behind) {
-                playhead = newest - behind; // start, or catch up after a gap
+            while (needed.length && now - needed[0][0] > NEEDED_MS) needed.shift();
+            const stalest = needed.reduce((m, [, ms]) => Math.max(m, ms), 0);
+            delay = Math.max(delayMs(group), stalest + MARGIN_MS);
+            showDelay();
+            newest = latest;
+            arrivals.push([now, latest]);
+            while (arrivals.length > 2 && now - arrivals[0][0] > WINDOW_MS) arrivals.shift();
+            const [w0, t0] = arrivals[0];
+            if (now - w0 >= 1500) {
+                rate = Math.min(Math.max((latest - t0) / (now - w0), 0.2), 60);
             }
+            if (playhead === null) playhead = latest - delay * rate;
+        } else if (latest !== null && latest < newest - WINDOW_MS * rate) {
+            // Data from well before what we've shown: a replay restarted.
+            arrivals = [[now, latest]];
+            needed = [];
+            newest = latest;
+            playhead = latest - delay * rate;
         }
 
         for (const car of list) {
@@ -253,7 +298,12 @@ const CAR_MAP_JS: &str = r#"
 
     function frame(now) {
         if (playhead !== null && lastFrame !== null) {
-            playhead += (now - lastFrame) * rate;
+            const dt = Math.min(now - lastFrame, 250);
+            playhead += dt * rate;
+            // Steer toward exactly `delay` behind live; snap if far off.
+            const error = liveEdge(now) - delay * rate - playhead;
+            if (Math.abs(error) > 3 * delay * rate) playhead += error;
+            else playhead += error * Math.min(dt / STEER_MS, 1);
             // Never run ahead of the data: wait for it instead.
             if (playhead > newest) playhead = newest;
         }
