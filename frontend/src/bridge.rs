@@ -36,10 +36,7 @@ use crate::view::{
 };
 
 /// Positions shown for "our car": the most likely few, in position order.
-const FOCUS_POSITIONS_SHOWN: usize = 4;
-
-/// Cars shown when no focus car is set: the likeliest winners.
-const WINNERS_SHOWN: usize = 5;
+const FOCUS_POSITIONS_SHOWN: usize = 3;
 
 /// Lap time assumed for spacing dots until a real one arrives.
 const DEFAULT_LAP_S: f64 = 75.0;
@@ -389,7 +386,9 @@ struct BoardRow {
 #[derive(Debug, Deserialize)]
 struct Outcome {
     driver_number: u32,
-    win_prob: f64,
+    /// Average finishing place over the runs: the finishing order's key.
+    #[serde(default)]
+    expected_position: Option<f64>,
 
     /// `[0]` is P1.
     position_probs: Vec<f64>,
@@ -452,6 +451,7 @@ fn blank_view() -> DashboardView {
         offensive: Recommendation::pending(),
         defensive: Recommendation::pending(),
         predictions: Vec::new(),
+        field: Vec::new(),
         predictions_note: None,
         tower: Vec::new(),
         sectors: None,
@@ -476,6 +476,7 @@ fn to_view(record: &Record) -> DashboardView {
         })
         .and_then(tyres);
     view.predictions = place_predictions(record);
+    view.field = field_predictions(record);
     view.predictions_note = record.paused.clone();
     view.cars_on_track = cars_on_track(record, view.track);
     view.tower = tower(record);
@@ -686,50 +687,66 @@ fn tyres(row: &BoardRow) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// With a focus car: its most likely finishing positions. Without one: the
-/// likeliest winners, each shown as their chance of P1.
+fn label_of(record: &Record, n: u32) -> String {
+    record
+        .board
+        .iter()
+        .find(|r| r.driver_number == n)
+        .and_then(|r| r.code.clone())
+        .unwrap_or_else(|| n.to_string())
+}
+
+fn is_ours(record: &Record, n: u32) -> bool {
+    record.focus.as_ref().is_some_and(|f| f.driver_number == n)
+}
+
+/// Our car's most likely finishing positions, in position order. Empty
+/// without a focus car (or before its first simulation).
 fn place_predictions(record: &Record) -> Vec<PlacePrediction> {
-    let label = |n: u32| {
-        record
-            .board
-            .iter()
-            .find(|r| r.driver_number == n)
-            .and_then(|r| r.code.clone())
-            .unwrap_or_else(|| n.to_string())
+    let Some(focus) = &record.focus else {
+        return Vec::new();
     };
-    if let Some(focus) = &record.focus
-        && let Some(outcome) = &focus.outcome
-    {
-        let mut likely: Vec<(usize, f64)> =
-            outcome.position_probs.iter().copied().enumerate().collect();
-
-        likely.sort_by(|a, b| b.1.total_cmp(&a.1));
-        likely.truncate(FOCUS_POSITIONS_SHOWN);
-        likely.sort_by_key(|&(i, _)| i);
-
-        return likely
-            .into_iter()
-            .map(|(i, p)| PlacePrediction {
-                position: i as u32 + 1,
-                car_number: focus.driver_number,
-                label: label(focus.driver_number),
-                probability_pct: p * 100.0,
-            })
-            .collect();
-    }
-
-    let mut winners: Vec<&Outcome> = record.predictions.iter().collect();
-
-    winners.sort_by(|a, b| b.win_prob.total_cmp(&a.win_prob));
-
-    winners
+    let Some(outcome) = &focus.outcome else {
+        return Vec::new();
+    };
+    let mut likely: Vec<(usize, f64)> =
+        outcome.position_probs.iter().copied().enumerate().collect();
+    likely.sort_by(|a, b| b.1.total_cmp(&a.1));
+    likely.truncate(FOCUS_POSITIONS_SHOWN);
+    likely.sort_by_key(|&(i, _)| i);
+    likely
         .into_iter()
-        .take(WINNERS_SHOWN)
-        .map(|o| PlacePrediction {
-            position: 1,
+        .map(|(i, p)| PlacePrediction {
+            position: i as u32 + 1,
+            car_number: focus.driver_number,
+            label: label_of(record, focus.driver_number),
+            own: true,
+            probability_pct: p * 100.0,
+        })
+        .collect()
+}
+
+/// Every simulated car in predicted finishing order (by average finishing
+/// place), each with its chance of finishing in exactly that place.
+/// Retired cars aren't simulated, so they aren't listed.
+fn field_predictions(record: &Record) -> Vec<PlacePrediction> {
+    let mut order: Vec<&Outcome> = record.predictions.iter().collect();
+    // The backend already sends them in this order; sort anyway so the
+    // panel never depends on it.
+    order.sort_by(|a, b| {
+        a.expected_position
+            .unwrap_or(f64::MAX)
+            .total_cmp(&b.expected_position.unwrap_or(f64::MAX))
+    });
+    order
+        .into_iter()
+        .enumerate()
+        .map(|(i, o)| PlacePrediction {
+            position: i as u32 + 1,
             car_number: o.driver_number,
-            label: label(o.driver_number),
-            probability_pct: o.win_prob * 100.0,
+            label: label_of(record, o.driver_number),
+            own: is_ours(record, o.driver_number),
+            probability_pct: o.position_probs.get(i).copied().unwrap_or(0.0) * 100.0,
         })
         .collect()
 }
@@ -1041,8 +1058,9 @@ mod tests {
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"car-feed\""));
 
-        // No focus car: likeliest winners.
-        assert!(html.contains("56%") && html.contains("23%"));
+        // No focus car: just the finishing order, NOR first at 56%.
+        assert!(html.contains("Predicted finishing order") && html.contains("56%"));
+        assert!(!html.contains("most likely finish"));
         assert!(html.contains("NOR") && html.contains("ANT"));
         // Lapped BOR: in the tower, but no gap to place him on the map by.
         let feed = &html[html.find("id=\"car-feed\"").unwrap()..];
@@ -1061,7 +1079,7 @@ mod tests {
             .map(|p| (p.position, p.probability_pct.round() as u32))
             .collect();
 
-        assert_eq!(shown, vec![(1, 56), (2, 22), (3, 12), (4, 6)]);
+        assert_eq!(shown, vec![(1, 56), (2, 22), (3, 12)]);
 
         assert!(view.predictions.iter().all(|p| p.car_number == 4));
         assert!(view.predictions.iter().all(|p| p.label == "NOR"));
@@ -1262,6 +1280,53 @@ mod tests {
         // VER on 3-lap-old hards: white H badge, laps in their own column.
         assert!(html.contains(r#"<span class="tyre-badge hard" title="HARD">H</span>"#));
         assert!(html.contains(r#"<td class="num laps">3</td>"#));
+    }
+
+    #[test]
+    fn field_lists_every_simulated_car_in_predicted_order() {
+        let record: Record = serde_json::from_str(
+            r#"{"type": "prediction", "lap": 30, "total_laps": 71,
+            "board": [
+              {"driver_number": 1, "code": "VER", "position": 3, "gap_to_leader_ms": 4000},
+              {"driver_number": 4, "code": "NOR", "position": 1, "gap_to_leader_ms": 0},
+              {"driver_number": 12, "code": "ANT", "position": 2, "gap_to_leader_ms": 2000}],
+            "predictions": [
+              {"driver_number": 12, "win_prob": 0.3, "expected_position": 2.1,
+               "position_probs": [0.3, 0.45, 0.25]},
+              {"driver_number": 4, "win_prob": 0.6, "expected_position": 1.5,
+               "position_probs": [0.6, 0.3, 0.1]},
+              {"driver_number": 1, "win_prob": 0.1, "expected_position": 2.4,
+               "position_probs": [0.1, 0.25, 0.65]}],
+            "focus": {"driver_number": 1, "position": 3, "ahead": null, "behind": null,
+                      "outcome": {"driver_number": 1, "win_prob": 0.1,
+                                  "position_probs": [0.1, 0.25, 0.65]}}}"#,
+        )
+        .unwrap();
+        let field = field_predictions(&record);
+        let rows: Vec<(u32, &str, u32, bool)> = field
+            .iter()
+            .map(|p| {
+                (
+                    p.position,
+                    p.label.as_str(),
+                    p.probability_pct.round() as u32,
+                    p.own,
+                )
+            })
+            .collect();
+        // Ordered by expected finish; each % is the chance of that exact place.
+        assert_eq!(
+            rows,
+            [
+                (1, "NOR", 60, false),
+                (2, "ANT", 45, false),
+                (3, "VER", 65, true)
+            ]
+        );
+
+        let html = dashboard_update(&to_view(&record)).into_string();
+        assert!(html.contains("VER — most likely finish"));
+        assert!(html.contains(r#"<li class="own">"#));
     }
 
     #[test]

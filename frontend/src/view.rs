@@ -33,7 +33,11 @@ pub struct DashboardView {
     pub cars_on_track: Vec<TrackCar>,
     pub offensive: Recommendation,
     pub defensive: Recommendation,
+    /// Our car's most likely finishing positions (empty without a focus car).
     pub predictions: Vec<PlacePrediction>,
+    /// Every running car in predicted finishing order, each with its
+    /// chance of finishing exactly there.
+    pub field: Vec<PlacePrediction>,
     /// Why there are no predictions right now, shown in their place.
     pub predictions_note: Option<String>,
     /// Snapshot windows offered in the footer, in seconds.
@@ -176,6 +180,8 @@ pub struct PlacePrediction {
     pub car_number: u32,
     /// Driver code, e.g. "VER"; the car number when the roster has none.
     pub label: String,
+    /// Our car: highlighted in the finishing order.
+    pub own: bool,
     /// 0–100.
     pub probability_pct: f64,
 }
@@ -269,27 +275,41 @@ impl DashboardView {
                     position: 3,
                     car_number: 27,
                     label: "HUL".into(),
+                    own: true,
                     probability_pct: 41.0,
                 },
                 PlacePrediction {
                     position: 4,
                     car_number: 27,
                     label: "HUL".into(),
+                    own: true,
                     probability_pct: 27.0,
                 },
                 PlacePrediction {
                     position: 5,
                     car_number: 27,
                     label: "HUL".into(),
+                    own: true,
                     probability_pct: 18.0,
                 },
                 PlacePrediction {
                     position: 6,
                     car_number: 27,
                     label: "HUL".into(),
+                    own: true,
                     probability_pct: 9.0,
                 },
             ],
+            field: [(1, "VER"), (2, "NOR"), (3, "HUL"), (4, "LEC"), (5, "HAM")]
+                .into_iter()
+                .map(|(position, label)| PlacePrediction {
+                    position,
+                    car_number: position,
+                    label: label.into(),
+                    own: label == "HUL",
+                    probability_pct: 45.0 - position as f64 * 6.0,
+                })
+                .collect(),
             predictions_note: None,
             snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
             selected_snapshot: Some(15),

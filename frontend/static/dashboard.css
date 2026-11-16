@@ -202,7 +202,12 @@ body {
 .live { color: var(--defensive); font-size: 10px; text-transform: uppercase; }
 .live .dot { background: var(--defensive); margin-right: 4px; }
 
-.prediction-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.prediction-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.prediction-heading { margin: 16px 0 0; font-weight: 400; }
+.predictions { overflow: auto; }
+.prediction-list.field li { padding: 5px 0; }
+.prediction-list li.own { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px;
+  background: rgba(166, 25, 46, 0.18); }
 .prediction-list li {
   display: grid;
   grid-template-columns: 32px 1fr auto;

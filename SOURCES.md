@@ -298,3 +298,16 @@ the format and the explanation requirement.
   `frontend/src/view.rs`, `bridge.rs`, `templates/panels.rs` and
   `dashboard.css`
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/33)>
+
+## Full predicted finishing order in place predictions (post-beta)
+- **Source:** Claude (Claude Code), at the team's request
+- **What it's for:** With a focus car, place predictions listed only that
+  car's few likeliest places (every row "VER"), and without one only the
+  likeliest winners, so most of the field never appeared. The panel now
+  shows our car's three likeliest places under its own heading, then
+  every simulated car in predicted finishing order (by average finishing
+  place) with its chance of finishing in exactly that place, our car
+  highlighted; retired cars aren't simulated so aren't listed. Touches
+  `frontend/src/bridge.rs`, `view.rs`, `live_updates.rs`,
+  `templates/predictions.rs`, `templates/layout.rs` and `dashboard.css`
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/34)>

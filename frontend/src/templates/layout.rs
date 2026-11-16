@@ -423,7 +423,7 @@ pub fn dashboard_page(view: &DashboardView) -> Markup {
                             (panels::offensive_recs(&view.offensive))
                             (panels::defensive_recs(&view.defensive))
                         }
-                        (predictions::place_predictions(&view.predictions, view.predictions_note.as_deref()))
+                        (predictions::place_predictions(&view.predictions, &view.field, view.predictions_note.as_deref()))
                     }
                     (snapshot::snapshot_bar(view))
                 }
