@@ -872,9 +872,12 @@ fn field_predictions(record: &Record) -> Vec<PlacePrediction> {
 /// drawn exactly there. One without (no position feed, e.g. an older
 /// recording) is placed by its gap to the leader as a fraction of a lap
 /// behind him, with the leader at the start/finish line: spacing is real,
-/// where the pack is on the circuit is not. Cars out of the race (retired,
-/// stopped, F1 says off track, or no position at all) are left off, as are
-/// lapped cars with no live position (no gap to place them by).
+/// where the pack is on the circuit is not. That fallback is races only:
+/// in practice and qualifying the gap is to the fastest lap, not a place on
+/// track. Cars out of the race (retired, stopped, F1 says off track, or no
+/// position at all) are left off, as are cars in the pit lane or garage
+/// (F1 still says "on track" there, so they'd pile up at the pit building;
+/// the tower shows them as PIT) and lapped cars with no live position.
 fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
     let leader_lap_s = record
         .board
@@ -887,7 +890,7 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
     record
         .board
         .iter()
-        .filter(|r| r.position.is_some() && !r.retired && r.on_track != Some(false))
+        .filter(|r| r.position.is_some() && !r.retired && !r.in_pit && r.on_track != Some(false))
         .filter_map(|r| {
             let label = r
                 .code
@@ -915,6 +918,9 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
                 });
             }
 
+            if record.session_type.as_deref() != Some("R") {
+                return None;
+            }
             let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
             let progress = (-gap_s / leader_lap_s).rem_euclid(1.0);
             Some(TrackCar::at_progress(
@@ -1250,6 +1256,26 @@ mod tests {
         );
         // Lapped BOR (no gap, no position) is left off.
         assert_eq!(view.cars_on_track.len(), 2);
+    }
+
+    #[test]
+    fn cars_in_the_pits_are_off_the_map_and_practice_never_spaces_by_gap() {
+        let board = r#"{"type": "board", "lap": 3, "session_type": "FP1",
+            "event_name": "São Paulo Grand Prix",
+            "board": [
+              {"driver_number": 55, "code": "SAI", "position": 1,
+               "gap_to_leader_ms": 0, "x": 100, "y": 200, "on_track": true},
+              {"driver_number": 77, "code": "BOT", "position": 2, "in_pit": true,
+               "gap_to_leader_ms": 900, "x": 50, "y": 50, "on_track": true},
+              {"driver_number": 11, "code": "PER", "position": 3,
+               "gap_to_leader_ms": 1200}],
+            "predictions": [], "focus": null}"#;
+        let view = to_view(&serde_json::from_str(board).unwrap());
+
+        // BOT is in the garage; PER has no live position, and in practice
+        // a gap is not a place on track.
+        let numbers: Vec<u32> = view.cars_on_track.iter().map(|c| c.number).collect();
+        assert_eq!(numbers, [55]);
     }
 
     #[test]

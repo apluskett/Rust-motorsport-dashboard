@@ -363,3 +363,13 @@ the format and the explanation requirement.
   pipeline, which decodes it; other `.z` topics are still only counted.
   Test: `ingestion_tests/test_process_message.py`
 - **PR:** TBD
+
+## frontend/src/bridge.rs — map hides cars in the pits; gap spacing races only
+- **Source:** Claude, at Alex's request
+- **What it's for:** Found in the Las Vegas FP1 live test. F1 reports cars in
+  the pit lane and garage as "on track", so the map drew every garaged car in a
+  pile at the pit building; cars the tower marks PIT (`in_pit`) are now left
+  off the map. The fallback that places cars by gap to the leader (for
+  recordings without positions) now runs in races only: in practice and
+  qualifying the gap is to the fastest lap, which put P1 on the start line
+- **PR:** TBD
