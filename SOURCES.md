@@ -353,3 +353,13 @@ the format and the explanation requirement.
   the Las Vegas live test; the Vegas outline itself still has to be built
   with `scripts/build_track_outline.py` and added to `OUTLINES`
 - **PR:** TBD
+
+## ingestion/src/Ingestion/fastf1_client.py — live Position.z fix
+- **Source:** Claude, at Alex's request
+- **What it's for:** The live client decompressed every `.z` frame for a
+  debug log and then returned, so `Position.z` never reached the pipeline
+  and the track map never moved in a live session (replays worked because
+  `replay.py` feeds the pipeline directly). `Position.z` now goes to the
+  pipeline, which decodes it; other `.z` topics are still only counted.
+  Test: `ingestion_tests/test_process_message.py`
+- **PR:** TBD

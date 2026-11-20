@@ -1,10 +1,8 @@
-import base64
 import logging
 import os
 import sys
 import threading
 import time
-import zlib
 from typing import Any
 
 import requests
@@ -46,6 +44,9 @@ TOKEN_TIMEOUT_S = 30
 AUTH_RECHECK_S = 15
 START_TIMEOUT_S = 30
 STOP_TIMEOUT_S = 5
+
+# Compressed topics the pipeline uses; other .z topics are only counted.
+PIPELINE_Z_TOPICS = {"Position.z"}
 
 TOPICS = [
     "Heartbeat",
@@ -109,15 +110,11 @@ def process_message(message):
         topic, payload = message[0], message[1]
         stats.topic(topic)
 
-        if topic.endswith(".z"):
-            try:
-                compressed_bytes = base64.b64decode(payload)
-                decompressed_text = zlib.decompress(compressed_bytes, -15).decode(
-                    "utf-8"
-                )
-                logger.debug(f"[DECOMPRESSED] {topic}: {decompressed_text[:100]}...")
-            except Exception as e:  # noqa: BLE001 - a bad .z frame must not kill the handler
-                logger.error(f"Failed to decompress {topic}: {e}")
+        # Compressed topics. Position.z feeds the track map; the pipeline
+        # decodes it (shaping.decode_z). Nothing uses CarData.z yet.
+        # Position.z used to be dropped here, so the live map never moved
+        # (replays worked: replay.py feeds the pipeline directly).
+        if topic.endswith(".z") and topic not in PIPELINE_Z_TOPICS:
             return
 
         logger.debug(f"[data] {topic}: {_preview(payload)}")
