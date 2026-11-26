@@ -79,10 +79,9 @@ cp docker/.env.example docker/.env    # once; adjust ports or add an F1 account
 docker compose -f docker/docker-compose.yml up --build    # or: podman compose ...
 ```
 
-That starts the database, the backend (port 3000) and the live ingestion
-client. The frontend sits behind the `frontend` profile until its
-Dockerfile exists (`--profile frontend`). If something else already
-uses port 5432, set `POSTGRES_PORT` in `docker/.env`.
+That starts the database, the backend (port 3000), the frontend dashboard
+(port 3369, open http://localhost:3369) and the live ingestion client. If
+something else already uses port 5432, set `POSTGRES_PORT` in `docker/.env`.
 
 ### Run just one piece locally (while developing)
 

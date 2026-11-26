@@ -182,12 +182,24 @@ pub fn interlagos() -> &'static TrackOutline {
     &TRACK
 }
 
+/// Las Vegas Strip Circuit, Las Vegas GP.
+pub fn las_vegas() -> &'static TrackOutline {
+    static TRACK: LazyLock<TrackOutline> = LazyLock::new(|| {
+        TrackOutline::from_json(include_str!("../static/tracks/las-vegas.json"))
+            .expect("committed Las Vegas outline is valid")
+    });
+    &TRACK
+}
+
 /// Outlines we have, and words that pick each out of the session's
 /// event name ("São Paulo Grand Prix"). Add a circuit by building its
 /// outline with `scripts/build_track_outline.py` and adding a line here.
 type Outline = fn() -> &'static TrackOutline;
 
-const OUTLINES: &[(&[&str], Outline)] = &[(&["são paulo", "sao paulo", "brazil"], interlagos)];
+const OUTLINES: &[(&[&str], Outline)] = &[
+    (&["são paulo", "sao paulo", "brazil"], interlagos),
+    (&["las vegas"], las_vegas),
+];
 
 /// The outline for an event, or `None` for a circuit we have no outline
 /// for: no map beats the wrong one.

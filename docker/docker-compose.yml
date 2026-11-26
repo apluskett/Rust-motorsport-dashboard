@@ -4,10 +4,8 @@
 # Run from the repo root:
 #   docker compose -f docker/docker-compose.yml up --build
 #
-# That starts db, backend and ingestion. The frontend sits behind a
-# profile because frontend/ does not exist yet — it joins the default set
-# the moment there is code and a Dockerfile for it:
-#   docker compose -f docker/docker-compose.yml --profile frontend up --build
+# That starts db, backend, frontend and ingestion. The dashboard is then
+# at http://localhost:3369 and the backend at http://localhost:3000.
 #
 # Build contexts are `..` (the repo root) so each Dockerfile can COPY from
 # any crate. Image references are fully qualified (docker.io/library/...)
@@ -88,9 +86,6 @@ services:
     # Rust Front End box. Talks to backend's API/WebSocket server only —
     # never to the db service, per "What NOT to do" in ARCHITECTURE.md.
     # Deliberately has no depends_on db.
-    #
-    # Behind a profile until frontend/ and docker/frontend.Dockerfile
-    # exist. Remove the profile line to bring it into the default set.
     build:
       context: ..
       dockerfile: docker/frontend.Dockerfile
@@ -106,7 +101,6 @@ services:
       BIND_ADDR: 0.0.0.0:3369
     ports:
       - "${FRONTEND_PORT:-3369}:3369"
-    profiles: ["frontend"]
 
   ingestion:
     # Python live motorsport race data server. Only place in the repo that
