@@ -96,19 +96,33 @@ fn http_base(ws_url: &str) -> String {
 struct Saved {
     id: i64,
     seconds: u64,
+    /// Laps the leader had completed.
     lap: i16,
+    /// Absent from older backends.
+    #[serde(default)]
+    total_laps: Option<u32>,
     timing_updates: usize,
     predictions: usize,
 }
 
 impl Saved {
+    /// The lap as the header shows it: the one being run in a race (capped
+    /// at the distance), laps completed otherwise. Same rule as bridge.rs.
+    fn shown_lap(&self) -> i64 {
+        let done = i64::from(self.lap);
+        match self.total_laps {
+            Some(total) => (done + 1).min(i64::from(total)),
+            None => done,
+        }
+    }
+
     fn summary(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         format!(
             "Saved snapshot #{}: last {} s at lap {} ({} timing update{}, {} prediction{})",
             self.id,
             self.seconds,
-            self.lap,
+            self.shown_lap(),
             self.timing_updates,
             plural(self.timing_updates),
             self.predictions,
@@ -173,6 +187,23 @@ mod tests {
             saved.summary(),
             "Saved snapshot #7: last 15 s at lap 34 (20 timing updates, 1 prediction)"
         );
+    }
+
+    #[test]
+    fn summary_lap_matches_the_header() {
+        let saved = |lap: i16, total: &str| {
+            serde_json::from_str::<Saved>(&format!(
+                r#"{{"id": 1, "seconds": 5, "lap": {lap}, "total_laps": {total},
+                    "timing_updates": 1, "predictions": 0}}"#
+            ))
+            .unwrap()
+            .shown_lap()
+        };
+        // 33 completed: the header says lap 34.
+        assert_eq!(saved(33, "71"), 34);
+        assert_eq!(saved(71, "71"), 71);
+        assert_eq!(saved(0, "71"), 1);
+        assert_eq!(saved(5, "null"), 5);
     }
 
     #[tokio::test]

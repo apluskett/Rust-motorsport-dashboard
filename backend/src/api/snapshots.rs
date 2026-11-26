@@ -21,7 +21,11 @@ pub struct CaptureRequest {
 pub struct CaptureSaved {
     pub id: i64,
     pub seconds: u64,
+    /// Laps the leader had completed (what `captures.lap` stores).
     pub lap: i16,
+    /// The race distance, so the dashboard can show the lap being run as
+    /// its header does; `None` without a lap count.
+    pub total_laps: Option<u32>,
     pub entries: usize,
     #[serde(flatten)]
     pub counts: Counts,
@@ -45,9 +49,10 @@ pub async fn capture_handler(
         ));
     }
 
-    let (session_id, lap) = {
+    let (session_id, lap, total_laps) = {
         let live = state.live.read().await;
-        (live.session_id, live.leader_laps())
+        let total = live.session.as_ref().and_then(|s| s.total_laps);
+        (live.session_id, live.leader_laps(), total)
     };
     let Some(session_id) = session_id else {
         return Err(fail(StatusCode::CONFLICT, "no session has started"));
@@ -75,6 +80,7 @@ pub async fn capture_handler(
         id,
         seconds: request.seconds,
         lap,
+        total_laps,
         entries: entries.len(),
         counts: snapshots::counts(&entries),
     };
