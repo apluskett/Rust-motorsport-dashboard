@@ -32,7 +32,7 @@ use sqlx::PgPool;
 use tokio::sync::{RwLock, watch};
 
 use super::grid::{GridDriver, build_grid};
-use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
+use super::monte_carlo::{DriverOutcome, SimConfig, TyreParams, simulate};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
 use crate::race_state::state::FlagState;
@@ -381,9 +381,16 @@ pub fn board_record(
 /// One run, start to finish. Pure apart from the simulation's CPU time:
 /// takes copied inputs, returns the record or why there isn't one.
 pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<PredictionRecord, String> {
-    let plan = build_grid(&inputs.drivers, inputs.total_laps, inputs.leader_laps)
-        .map_err(|e| e.to_string())?;
+    let tyres = TyreParams::default();
+    let plan = build_grid(
+        &inputs.drivers,
+        inputs.total_laps,
+        inputs.leader_laps,
+        &tyres,
+    )
+    .map_err(|e| e.to_string())?;
     let config = SimConfig {
+        tyres,
         laps_remaining: plan.laps_remaining,
         iterations: settings.iterations,
         // Same state in, same prediction out.
