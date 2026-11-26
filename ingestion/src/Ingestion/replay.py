@@ -75,6 +75,9 @@ EXTRA_TOPICS = (
     "Position.z",
 )
 HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
+# A replay waits while more than this many updates are queued for the
+# backend (well under BackendLink's queue limit).
+REPLAY_MAX_PENDING = 2_000
 
 Frame = tuple[datetime, str, dict]  # (when, "feed" | "snapshot", line)
 
@@ -236,11 +239,14 @@ def replay(
     speed: float = 1.0,
     from_lap: int = 0,
     sleep: Callable[[float], None] = time.sleep,
+    backpressure: Callable[[], None] | None = None,
 ) -> int:
     """Feed capture lines into the pipeline, paced by their 'recv' times.
 
     Returns the number of frames fed. Pacing starts once the lap count reaches
     from_lap (0 = from the first frame); speed <= 0 never waits.
+    backpressure, if given, is called after every frame and may block until
+    the consumer catches up (see main: a replay must not overflow the link).
     """
     fed = 0
     pacing = from_lap <= 0
@@ -268,6 +274,8 @@ def replay(
         else:
             continue
         fed += 1
+        if backpressure is not None:
+            backpressure()
 
         if not pacing:
             current = _int(pipeline.state.topic("LapCount").get("CurrentLap"))
@@ -439,9 +447,29 @@ def main(argv: list[str] | None = None) -> int:
 
     link = BackendLink(args.url)
     link.start()
+    # Connected first, so a session change in the file waits for the old
+    # session's updates to go out under it (BackendLink.set_session).
+    if not link.connected.wait(30):
+        logger.error(f"Backend at {args.url} not reachable")
+        link.stop()
+        return 1
+
+    def backpressure() -> None:
+        # The link's queue drops the oldest update when full, which is
+        # right live (newest wins) and wrong for a replay of a file: wait
+        # for it instead, so --speed 0 sends every frame.
+        while link.pending() > REPLAY_MAX_PENDING and link.connected.is_set():
+            time.sleep(0.005)
+
     pipeline = Pipeline(link, source=f"replay:{args.source}")
     started = time.monotonic()
-    fed = replay(lines, pipeline, speed=args.speed, from_lap=args.from_lap)
+    fed = replay(
+        lines,
+        pipeline,
+        speed=args.speed,
+        from_lap=args.from_lap,
+        backpressure=backpressure,
+    )
     logger.info(
         f"Fed {fed} frames in {time.monotonic() - started:.0f}s; waiting for the backend to ack"
     )

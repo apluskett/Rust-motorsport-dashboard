@@ -525,3 +525,81 @@ def test_pipeline_sends_positions_only_once_the_session_started():
     ]
     p.frame("Position.z", "garbage")
     assert len(sink.positions) == 1 and p.stats["shape_errors"] == 1
+
+
+def test_a_new_session_waits_for_the_old_sessions_updates():
+    """Qualifying's queued timing goes out under qualifying, not the race
+    (a --speed 0 replay moves from one to the other with updates queued)."""
+    import time
+
+    sockets = []
+
+    class SlowSocket(FakeSocket):
+        # A real backend takes a moment per ack: the queue is still full
+        # when the session changes.
+        def recv(self, timeout=None):
+            time.sleep(0.02)
+            return super().recv(timeout)
+
+    def factory(link):
+        sock = SlowSocket(link)
+        sockets.append(sock)
+        return sock
+
+    link = make_link([factory])
+    link.set_session({**SESSION, "session_type": "Q"})
+    for n in range(5):
+        link.submit_timing(timing(1))
+    link.start()
+    assert link.connected.wait(5)
+    link.set_session(SESSION)  # the race
+    for _ in range(500):
+        sent = sockets[0].sent if sockets else []
+        if link.pending() == 0 and sum(m["type"] == "session_start" for m in sent) == 2:
+            break
+        time.sleep(0.01)
+    link.stop()
+
+    kinds = [
+        (m["type"], m["payload"].get("session_type"))
+        for m in sockets[0].sent
+        if m["type"] in ("session_start", "timing_update")
+    ]
+    assert kinds == [("session_start", "Q")] + [("timing_update", None)] * 5 + [
+        ("session_start", "R")
+    ]
+
+
+def test_a_session_change_while_disconnected_does_not_wait():
+    import time
+
+    link = make_link([])
+    link.set_session({**SESSION, "session_type": "Q"})
+    link.submit_timing(timing(1))
+    started = time.monotonic()
+    link.set_session(SESSION)
+    assert time.monotonic() - started < 1
+
+
+def test_replay_calls_backpressure_after_every_frame():
+    from replay import replay as run_replay
+
+    calls = []
+
+    class Sink:
+        def set_session(self, p): ...
+        def submit_timing(self, p): ...
+        def submit_track_status(self, p): ...
+        def submit_positions(self, p): ...
+
+    lines = [
+        {
+            "recv": "2025-11-09T17:00:00+00:00",
+            "kind": "feed",
+            "msg": ["Heartbeat", {}, None],
+        }
+    ] * 3
+    fed = run_replay(
+        lines, Pipeline(Sink()), speed=0, backpressure=lambda: calls.append(1)
+    )
+    assert fed == 3 and len(calls) == 3

@@ -52,6 +52,11 @@ POLL_S = 0.05
 MAX_POSITION_SAMPLES = 40
 
 
+# How long a session change waits for the old session's queued updates to
+# be sent under it (see set_session).
+SESSION_DRAIN_S = 10.0
+
+
 class LinkClosed(Exception):
     """The connection ended; the worker reconnects."""
 
@@ -95,12 +100,35 @@ class BackendLink:
 
     def set_session(self, payload: dict) -> None:
         """The current session. Sent first on every connection, and right away
-        on the current one when it changes."""
+        on the current one when it changes.
+
+        A *different* session first waits (up to SESSION_DRAIN_S, and only
+        while connected) for the updates already queued to be sent: they
+        belong to the old session, and the worker sends every update under
+        whichever session is current when it gets to it. Live, sessions are
+        an hour apart and the queue is empty; a replay at --speed 0 moved
+        straight from qualifying to the race, and qualifying's timing went
+        out under the race's session_start.
+        """
         key = (
             payload.get("season"),
             payload.get("event_name"),
             payload.get("session_type"),
         )
+        with self._lock:
+            changing = self._session_key is not None and key != self._session_key
+        if changing and self.connected.is_set():
+            deadline = time.monotonic() + SESSION_DRAIN_S
+            while (
+                self.pending()
+                and self.connected.is_set()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            if self.pending():
+                logger.warning(
+                    f"Session changed with {self.pending()} updates of the old one unsent"
+                )
         with self._lock:
             if self._session_key is not None and key != self._session_key:
                 # A different session: the old flag history doesn't apply.
