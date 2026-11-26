@@ -174,11 +174,9 @@ pub fn compare(
         });
     }
 
-    options.sort_by(|a, b| {
-        a.expected_position
-            .partial_cmp(&b.expected_position)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // total_cmp, not partial_cmp: NaN-safe without a fallback arm, and
+    // what the rest of the simulator uses.
+    options.sort_by(|a, b| a.expected_position.total_cmp(&b.expected_position));
 
     Ok(options)
 }

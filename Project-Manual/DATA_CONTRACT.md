@@ -339,7 +339,20 @@ or, on rejection:
 
 `reason` is one of: `unsupported_version`, `malformed`,
 `unknown_message_type`, `session_not_started`, `unknown_driver_number`,
-`failed_validation`, `database_error`.
+`failed_validation`, `implausible`, `database_error`.
+
+`failed_validation` and `implausible` answer different questions.
+`failed_validation` means the message is not well formed on its own: a
+position of 0, a negative lap time. `implausible` means it is well formed
+but could not have happened given what the backend already knows about
+that car: a lap count that fell, an update older than the stored one, or
+a jump through the field with neither a pit stop nor a new lap to explain
+it. The first needs only the message; the second needs history.
+
+An update that repeats the stored sample exactly, at the same
+`recorded_at`, is **acked, not nacked**, and then dropped. A replay and a
+reconnect resending its buffer both look like that on the wire, and a
+sender should not be punished for delivering carefully.
 
 A nack for a message whose envelope could not be parsed carries
 `seq: 0`, since no sequence number is recoverable from it. Valid
