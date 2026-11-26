@@ -348,4 +348,4 @@ the format and the explanation requirement.
   frozen or duplicated stream, and a jump through the field with neither a
   pit stop nor a new lap to explain it. Also a whole-field check for cars
   sharing a place, run at simulation time rather than at ingest
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/37)>; the writeup goes in the PR description
