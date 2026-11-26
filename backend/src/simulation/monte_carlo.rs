@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 // --- Inputs ------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Compound {
     Soft,
     Medium,
@@ -141,6 +141,20 @@ pub struct DriverState {
     pub compound: Compound,
     pub tyre_age_laps: u32,
     pub pit_stops_remaining: u32,
+    /// This car's wear on top of the compound's, s/lap (from the tyre fit;
+    /// 0 = the compound's own number).
+    #[serde(default)]
+    pub wear_delta_s_per_lap: f64,
+}
+
+impl DriverState {
+    /// The numbers for this car on `compound`, its own wear included.
+    pub fn tyre(&self, tyres: &TyreParams, compound: Compound) -> CompoundParams {
+        let mut tyre = *tyres.get(compound);
+        tyre.degradation_s_per_lap =
+            (tyre.degradation_s_per_lap + self.wear_delta_s_per_lap).max(0.0);
+        tyre
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,7 +421,7 @@ fn run_race(
                 driver_number: state.driver_number,
                 base_lap_s: car.base_lap_s,
                 compound: car.compound,
-                tyre: *config.tyres.get(car.compound),
+                tyre: state.tyre(&config.tyres, car.compound),
                 tyre_age_laps: car.tyre_age_laps,
                 lap,
             }) + rng.normal(config.lap_noise_sd_s);
@@ -501,6 +515,7 @@ mod tests {
             compound: Compound::Medium,
             tyre_age_laps: 5,
             pit_stops_remaining: 0,
+            wear_delta_s_per_lap: 0.0,
         }
     }
 
@@ -900,6 +915,7 @@ mod tests {
                 compound,
                 tyre_age_laps: age,
                 pit_stops_remaining: stops,
+                wear_delta_s_per_lap: 0.0,
             })
             .collect();
         let config = SimConfig {

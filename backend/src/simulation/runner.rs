@@ -32,13 +32,18 @@ use sqlx::PgPool;
 use tokio::sync::{RwLock, watch};
 
 use super::grid::{GridDriver, build_grid};
-use super::monte_carlo::{DriverOutcome, SimConfig, TyreParams, simulate};
+use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
+use super::tyre_fit::{self, FitLap, TyreFit};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
 use crate::race_state::state::FlagState;
 use crate::strategy::{self, StrategyOption};
 
-const MODEL_VERSION: &str = "tyre-model-v1";
+/// Fixed tyre numbers for every track.
+const MODEL_PRIORS: &str = "tyre-model-v1";
+/// Tyre wear, compound gaps, dirty air and overtaking fitted to the race
+/// (`tyre_fit.rs`).
+const MODEL_FITTED: &str = "tyre-model-v2-fit";
 
 #[derive(Debug, Clone)]
 pub struct RunnerSettings {
@@ -51,13 +56,17 @@ pub struct RunnerSettings {
     pub output_path: Option<PathBuf>,
     /// "Our car": the one the dashboard is built around.
     pub focus_driver: Option<u32>,
+    /// Fit tyre wear and the rest to the race (`tyre_fit.rs`); off runs on
+    /// the fixed priors, as before.
+    pub fit_tyres: bool,
 }
 
 impl RunnerSettings {
     /// SIM_ITERATIONS (default 10000), SIM_MIN_INTERVAL_MS (2000),
     /// BOARD_MIN_INTERVAL_MS (250),
     /// PREDICTIONS_FILE (predictions.jsonl; empty turns it off),
-    /// FOCUS_DRIVER (a car number; unset = none).
+    /// FOCUS_DRIVER (a car number; unset = none),
+    /// TYRE_FIT (on by default; "off" or "0" uses the fixed priors).
     pub fn from_env() -> Self {
         let var = |name: &str| std::env::var(name).ok();
         let output_path = match var("PREDICTIONS_FILE") {
@@ -82,6 +91,7 @@ impl RunnerSettings {
             ),
             output_path,
             focus_driver: var("FOCUS_DRIVER").and_then(|v| v.parse().ok()),
+            fit_tyres: !matches!(var("TYRE_FIT").as_deref(), Some("off" | "0" | "false")),
         }
     }
 }
@@ -174,6 +184,10 @@ pub struct PredictionRecord {
     /// when there is no focus driver, or when the comparison failed.
     #[serde(default)]
     pub strategy: Vec<StrategyOption>,
+    /// The tyre numbers this run used, and what they're based on. `None`
+    /// with TYRE_FIT off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tyre_fit: Option<TyreFit>,
 }
 
 /// Everything a run needs, copied out from under the lock.
@@ -188,6 +202,8 @@ pub struct RunInputs {
     pub track_status: FlagState,
     pub drivers: Vec<GridDriver>,
     pub board: Vec<BoardRow>,
+    /// Every car's completed laps, for the tyre fit.
+    pub laps: Vec<FitLap>,
 }
 
 impl RunInputs {
@@ -250,6 +266,25 @@ impl RunInputs {
                 tyre_age_laps: d.tyre_age_laps,
                 recent_laps_ms: d.recent_laps_ms.iter().copied().collect(),
                 pit_stops: d.pit_stops,
+                // Filled in from the tyre fit, per run.
+                wear_delta_s_per_lap: 0.0,
+            })
+            .collect();
+        let laps = live
+            .drivers
+            .iter()
+            .flat_map(|(&n, d)| {
+                d.lap_history.iter().map(move |r| FitLap {
+                    driver_number: n,
+                    lap: r.lap,
+                    lap_ms: r.lap_ms,
+                    compound: r.compound.clone(),
+                    tyre_age_laps: r.tyre_age_laps,
+                    position: r.position,
+                    gap_to_leader_ms: r.gap_to_leader_ms,
+                    pit: r.pit,
+                    neutralised: r.neutralised,
+                })
             })
             .collect();
 
@@ -264,6 +299,7 @@ impl RunInputs {
             track_status: live.flag(),
             drivers,
             board,
+            laps,
         }
     }
 }
@@ -367,7 +403,7 @@ pub fn board_record(
             .total_laps
             .map_or(0, |t| t.saturating_sub(inputs.leader_laps)),
         iterations: ran.map_or(0, |r| r.iterations),
-        model_version: MODEL_VERSION,
+        model_version: ran.map_or(MODEL_PRIORS, |r| r.model_version),
         sim_ms: ran.map_or(0.0, |r| r.sim_ms),
         board: inputs.board,
         assumptions: ran.map_or_else(Vec::new, |r| r.assumptions.clone()),
@@ -375,27 +411,40 @@ pub fn board_record(
         predictions: ran.map_or_else(Vec::new, |r| r.predictions.clone()),
         focus,
         strategy: ran.map_or_else(Vec::new, |r| r.strategy.clone()),
+        tyre_fit: ran.and_then(|r| r.tyre_fit.clone()),
     }
 }
 
 /// One run, start to finish. Pure apart from the simulation's CPU time:
 /// takes copied inputs, returns the record or why there isn't one.
-pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<PredictionRecord, String> {
-    let tyres = TyreParams::default();
+pub fn run_once(
+    mut inputs: RunInputs,
+    settings: &RunnerSettings,
+) -> Result<PredictionRecord, String> {
+    let fit = settings
+        .fit_tyres
+        .then(|| tyre_fit::fit(&inputs.laps, &SimConfig::default()));
+    let base = fit
+        .as_ref()
+        .map_or_else(SimConfig::default, |f| f.apply(&SimConfig::default()));
+    if let Some(fit) = &fit {
+        for d in &mut inputs.drivers {
+            d.wear_delta_s_per_lap = fit.driver_wear(d.driver_number);
+        }
+    }
     let plan = build_grid(
         &inputs.drivers,
         inputs.total_laps,
         inputs.leader_laps,
-        &tyres,
+        &base.tyres,
     )
     .map_err(|e| e.to_string())?;
     let config = SimConfig {
-        tyres,
         laps_remaining: plan.laps_remaining,
         iterations: settings.iterations,
         // Same state in, same prediction out.
         seed: inputs.version,
-        ..SimConfig::default()
+        ..base
     };
     let started = Instant::now();
     let result = simulate(&plan.grid, &config).map_err(|e| e.to_string())?;
@@ -439,7 +488,11 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
         track_status: inputs.track_status,
         laps_remaining: plan.laps_remaining,
         iterations: result.iterations,
-        model_version: MODEL_VERSION,
+        model_version: if fit.is_some() {
+            MODEL_FITTED
+        } else {
+            MODEL_PRIORS
+        },
         sim_ms,
         board: inputs.board,
         assumptions: plan.notes,
@@ -447,6 +500,7 @@ pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<Predicti
         predictions: result.drivers,
         focus,
         strategy,
+        tyre_fit: fit,
     })
 }
 
@@ -702,6 +756,7 @@ mod tests {
             board_interval: Duration::ZERO,
             output_path: None,
             focus_driver: focus,
+            fit_tyres: true,
         }
     }
 

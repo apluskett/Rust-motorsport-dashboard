@@ -41,6 +41,24 @@ pub struct RosterEntry {
     pub team: Option<String>,
 }
 
+/// One completed lap, as it was when the car crossed the line. The tyre fit
+/// (`simulation/tyre_fit.rs`) works from these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LapRecord {
+    /// Laps completed, this one included.
+    pub lap: u32,
+    pub lap_ms: i64,
+    pub compound: Option<String>,
+    pub tyre_age_laps: Option<u32>,
+    /// Running order and gap when the lap finished.
+    pub position: Option<u32>,
+    pub gap_to_leader_ms: Option<i64>,
+    /// The lap included a pit entry or exit.
+    pub pit: bool,
+    /// Run even partly behind a safety car, VSC or red flag.
+    pub neutralised: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DriverLive {
     pub position: Option<u32>,
@@ -65,6 +83,9 @@ pub struct DriverLive {
     pub recent_laps_ms: VecDeque<i64>,
     /// Laps left out of pace because the field was neutralised.
     pub neutralised_laps: u32,
+    /// Every completed lap this session with a lap count, pit and
+    /// neutralised laps included (flagged), oldest first.
+    pub lap_history: Vec<LapRecord>,
     /// Times this car entered the pit lane this session.
     pub pit_stops: u32,
     /// Out of the race (F1's Retired or Stopped).
@@ -89,7 +110,7 @@ fn epoch_ms(timestamp: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LiveRace {
     pub session_id: Option<i64>,
     pub session: Option<SessionMeta>,
@@ -264,6 +285,24 @@ impl LiveRace {
             }
         }
         if let Some(lap_ms) = update.lap_time_ms {
+            if let Some(lap) = update.lap_number {
+                // The same lap again (a resend) replaces the first copy,
+                // keeping what the first copy knew about pits and flags.
+                let resent = car
+                    .lap_history
+                    .pop_if(|r| r.lap == lap)
+                    .map_or((false, false), |r| (r.pit, r.neutralised));
+                car.lap_history.push(LapRecord {
+                    lap,
+                    lap_ms,
+                    compound: update.compound.clone(),
+                    tyre_age_laps: update.tyre_age_laps,
+                    position: update.position,
+                    gap_to_leader_ms: update.gap_to_leader_ms,
+                    pit: car.lap_touched_pit || resent.0,
+                    neutralised: lap_neutralised || resent.1,
+                });
+            }
             car.last_lap_time_ms = Some(lap_ms);
             car.best_lap_ms = Some(car.best_lap_ms.map_or(lap_ms, |b| b.min(lap_ms)));
             // In- and out-laps are tens of seconds slow; they would wreck
@@ -421,6 +460,39 @@ mod tests {
         assert_eq!(car.pit_stops, 1);
         assert_eq!(Vec::from(car.recent_laps_ms.clone()), vec![72_000, 71_500]);
         assert_eq!(car.last_lap_time_ms, Some(71_500));
+    }
+
+    #[test]
+    fn lap_history_keeps_every_lap_with_its_flags() {
+        let mut race = race();
+        let lap = |n: u32, ms: i64| RaceState {
+            lap_number: Some(n),
+            lap_time_ms: Some(ms),
+            ..update(4)
+        };
+        race.apply_timing(&lap(10, 72_000)).unwrap();
+        race.apply_timing(&RaceState {
+            pit_in: true,
+            ..update(4)
+        })
+        .unwrap();
+        race.apply_timing(&lap(11, 95_000)).unwrap();
+        // Resent: replaces, doesn't duplicate.
+        race.apply_timing(&lap(11, 95_000)).unwrap();
+        // No lap count: nothing to file it under.
+        race.apply_timing(&RaceState {
+            lap_number: None,
+            lap_time_ms: Some(71_000),
+            ..update(4)
+        })
+        .unwrap();
+
+        let history = &race.drivers[&4].lap_history;
+        assert_eq!(history.len(), 2);
+        assert_eq!((history[0].lap, history[0].pit), (10, false));
+        assert_eq!((history[1].lap, history[1].pit), (11, true));
+        assert_eq!(history[1].compound.as_deref(), Some("MEDIUM"));
+        assert_eq!(history[1].tyre_age_laps, Some(10));
     }
 
     #[test]

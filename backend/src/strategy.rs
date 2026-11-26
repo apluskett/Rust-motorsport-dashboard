@@ -196,6 +196,7 @@ mod tests {
             compound: Compound::Medium,
             tyre_age_laps: 20,
             pit_stops_remaining: 1,
+            wear_delta_s_per_lap: 0.0,
         }
     }
 

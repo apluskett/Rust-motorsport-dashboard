@@ -44,6 +44,8 @@ pub struct GridDriver {
     pub tyre_age_laps: Option<u32>,
     pub recent_laps_ms: Vec<i64>,
     pub pit_stops: u32,
+    /// This car's own wear on top of the compound's (tyre fit), s/lap.
+    pub wear_delta_s_per_lap: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -153,14 +155,20 @@ fn stop_pays_off(
     age: u32,
     laps_remaining: u32,
     pit_loss_s: f64,
+    wear_delta: f64,
 ) -> bool {
-    let now = tyres.get(compound);
+    let own = |c: Compound| {
+        let mut t = *tyres.get(c);
+        t.degradation_s_per_lap = (t.degradation_s_per_lap + wear_delta).max(0.0);
+        t
+    };
+    let now = own(compound);
     let wait = now.life_laps.saturating_sub(age);
     let Some(after) = laps_remaining.checked_sub(wait).filter(|&n| n > 0) else {
         return false; // the tyres last to the flag
     };
     let worn_from = age.max(now.life_laps);
-    let next = tyres.get(compound.next_stint());
+    let next = own(compound.next_stint());
     let gain: f64 = (0..after)
         .map(|k| now.cost_s(worn_from + k) - next.cost_s(k))
         .sum();
@@ -223,9 +231,11 @@ pub fn build_grid(
     let own_bases: Vec<Option<(f64, f64)>> = samples
         .iter()
         .zip(&on_car)
-        .map(|(sample, &(compound, age))| {
+        .zip(&running)
+        .map(|((sample, &(compound, age)), d)| {
             let s = (*sample)?;
-            let base = s.typical_s - tyres.get(compound).cost_s(age);
+            let wear = d.wear_delta_s_per_lap * f64::from(age);
+            let base = s.typical_s - tyres.get(compound).cost_s(age) - wear;
             let se = s.sd_s / (s.n as f64).sqrt();
             (base.is_finite() && base > 0.0).then_some((base, se))
         })
@@ -289,7 +299,14 @@ pub fn build_grid(
         // tyres are worn out, so this is permission to stop, not a forced
         // stop. Tyres merely past their life with a few laps left are not a
         // reason to pit: nobody stops on the last lap for fresh tyres.
-        let worth_it = stop_pays_off(tyres, compound, tyre_age_laps, laps_remaining, pit_loss_s);
+        let worth_it = stop_pays_off(
+            tyres,
+            compound,
+            tyre_age_laps,
+            laps_remaining,
+            pit_loss_s,
+            d.wear_delta_s_per_lap,
+        );
         let dry = matches!(compound, Compound::Soft | Compound::Medium | Compound::Hard);
         let pit_stops_remaining = u32::from(worth_it || (d.pit_stops == 0 && dry));
 
@@ -301,6 +318,7 @@ pub fn build_grid(
             compound,
             tyre_age_laps,
             pit_stops_remaining,
+            wear_delta_s_per_lap: d.wear_delta_s_per_lap,
         });
     }
 
@@ -335,6 +353,7 @@ mod tests {
             tyre_age_laps: Some(10),
             recent_laps_ms: laps.to_vec(),
             pit_stops: 0,
+            wear_delta_s_per_lap: 0.0,
         }
     }
 
@@ -491,27 +510,10 @@ mod tests {
     #[test]
     fn stop_pays_off_only_with_enough_laps_after_it() {
         let loss = SimConfig::default().pit_loss_s;
-        assert!(!stop_pays_off(
-            &TyreParams::default(),
-            Compound::Medium,
-            29,
-            1,
-            loss
-        ));
-        assert!(!stop_pays_off(
-            &TyreParams::default(),
-            Compound::Medium,
-            5,
-            20,
-            loss
-        )); // lasts to the flag
-        assert!(stop_pays_off(
-            &TyreParams::default(),
-            Compound::Soft,
-            10,
-            50,
-            loss
-        ));
+        let pays = |c, age, left| stop_pays_off(&TyreParams::default(), c, age, left, loss, 0.0);
+        assert!(!pays(Compound::Medium, 29, 1));
+        assert!(!pays(Compound::Medium, 5, 20)); // lasts to the flag
+        assert!(pays(Compound::Soft, 10, 50));
     }
 
     #[test]

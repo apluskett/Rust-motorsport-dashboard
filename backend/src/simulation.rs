@@ -1,7 +1,10 @@
+#[cfg(test)]
+mod backtest;
 pub mod grid;
 mod machine_learning_handler;
 pub mod monte_carlo;
 pub mod runner;
+pub mod tyre_fit;
 
 use machine_learning_handler::Model;
 
