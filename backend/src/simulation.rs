@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod adversarial;
+#[cfg(test)]
 mod backtest;
 pub mod grid;
 mod machine_learning_handler;
