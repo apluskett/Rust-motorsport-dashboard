@@ -23,6 +23,7 @@ from shaping import (
     heartbeat_payload,
     parse_duration_ms,
     parse_gap_ms,
+    session_status,
     shape_car_positions,
     shape_session_start,
     shape_timing_update,
@@ -478,6 +479,7 @@ def test_session_start(state):
         "circuit": "Interlagos",
         "started_at": "2025-11-09T17:00:00.000Z",  # 14:00 local at GMT-3
         "total_laps": 71,
+        "status": None,
         "source": "f1_livetiming",
         "drivers": [
             {
@@ -748,3 +750,102 @@ def test_the_same_session_resent_keeps_its_state():
     state.apply("SessionInfo", {"Key": 11404, "SessionStatus": "Started"})
     assert state.topic("TimingData")["Lines"]["1"]["NumberOfLaps"] == 30
     assert state.topic("SessionInfo")["Name"] == "Race"
+
+
+# --- Session status ----------------------------------------------------------
+
+
+def _race_info(**extra):
+    return {
+        "Key": 11404,
+        "Name": "Race",
+        "Type": "Race",
+        "StartDate": "2026-11-01T14:00:00",
+        "GmtOffset": "-06:00:00",
+        **extra,
+    }
+
+
+def test_status_comes_from_the_status_series_red_flag_included():
+    state = FeedState()
+    state.apply("SessionInfo", _race_info(SessionStatus="Inactive"))
+    assert session_status(state) == "inactive"  # no SessionData seen yet
+    # As in captures/2026-11-01.jsonl: Aborted and the restart arrive only
+    # in SessionData, never in SessionInfo.
+    state.apply(
+        "SessionData",
+        {"StatusSeries": [{"Utc": "2026-11-01T20:03:00Z", "SessionStatus": "Started"}]},
+    )
+    assert session_status(state) == "started"
+    state.apply(
+        "SessionData",
+        {
+            "StatusSeries": {
+                "1": {"Utc": "2026-11-01T21:06:02Z", "SessionStatus": "Aborted"}
+            }
+        },
+    )
+    assert session_status(state) == "aborted"
+    state.apply(
+        "SessionData",
+        {
+            "StatusSeries": {
+                "2": {"Utc": "2026-11-01T21:45:00Z", "SessionStatus": "Started"}
+            }
+        },
+    )
+    assert session_status(state) == "started"
+
+
+def test_the_previous_sessions_statuses_are_ignored():
+    state = FeedState()
+    state.apply("SessionInfo", _race_info(SessionStatus="Inactive"))
+    # Qualifying's history, resent with the race's first SessionData.
+    state.apply(
+        "SessionData",
+        {
+            "StatusSeries": [
+                {"Utc": "2026-10-31T21:00:00Z", "SessionStatus": "Started"},
+                {"Utc": "2026-10-31T22:05:00Z", "SessionStatus": "Finalised"},
+            ]
+        },
+    )
+    # Nothing from the race yet: it hasn't started.
+    assert session_status(state) == "inactive"
+
+
+def test_an_unknown_status_is_none():
+    state = FeedState()
+    state.apply("SessionInfo", _race_info(SessionStatus="Mystery"))
+    assert session_status(state) is None
+
+
+def test_a_stale_session_info_status_is_not_trusted_over_the_series():
+    # captures/2026-11-01.jsonl, 19:08:59: the race's first SessionInfo says
+    # Started, with only qualifying-weekend entries in the series. Lights
+    # out is an hour later.
+    state = FeedState()
+    state.apply("SessionData", {"StatusSeries": []})  # a live feed carries it
+    state.apply("SessionInfo", _race_info(SessionStatus="Started"))
+    assert session_status(state) == "inactive"
+    state.apply(
+        "SessionData",
+        {"StatusSeries": [{"Utc": "2026-10-31T17:32:52Z", "SessionStatus": "Started"}]},
+    )
+    assert session_status(state) == "inactive"
+    state.apply(
+        "SessionData",
+        {
+            "StatusSeries": {
+                "4": {"Utc": "2026-11-01T19:09:00Z", "SessionStatus": "Inactive"}
+            }
+        },
+    )
+    assert session_status(state) == "inactive"
+
+
+def test_without_a_series_session_info_is_used():
+    # Archive downloads have no SessionData.
+    state = FeedState()
+    state.apply("SessionInfo", _race_info(SessionStatus="Started"))
+    assert session_status(state) == "started"

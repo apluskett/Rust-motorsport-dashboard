@@ -6,7 +6,8 @@ use crate::view::PlacePrediction;
 /// Our car's most likely finishing positions on top, then every running car
 /// in predicted finishing order. `note` explains an empty panel (e.g. paused
 /// under a safety car); without one, an empty panel is still waiting for its
-/// first simulation.
+/// first simulation. A note with predictions says why they aren't
+/// changing (frozen under a red flag).
 pub fn place_predictions(
     ours: &[PlacePrediction],
     field: &[PlacePrediction],
@@ -20,6 +21,8 @@ pub fn place_predictions(
             }
             @if ours.is_empty() && field.is_empty() {
                 p.placeholder { (note.unwrap_or("Waiting for simulation…")) }
+            } @else if let Some(note) = note {
+                p.frozen-note { (note) }
             }
             @if let Some(first) = ours.first() {
                 h3.label.prediction-heading { (first.label) " — most likely finish" }

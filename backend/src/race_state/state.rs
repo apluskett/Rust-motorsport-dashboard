@@ -102,8 +102,26 @@ pub struct SessionStart {
     /// Optional in the contract (added after v1), so absent means unknown.
     #[serde(default)]
     pub total_laps: Option<u32>,
+    /// F1's SessionStatus. Optional (added after v1): absent means unknown.
+    #[serde(default)]
+    pub status: Option<SessionStatus>,
     pub source: String,
     pub drivers: Vec<SessionDriver>,
+}
+
+/// Where the session is, from F1's SessionStatus. See DATA_CONTRACT.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    /// Before the start.
+    Inactive,
+    /// Lights out; also after a red-flag restart.
+    Started,
+    /// Suspended (red flag).
+    Aborted,
+    Finished,
+    Finalised,
+    Ends,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -125,6 +125,17 @@ shortened race), and on every reconnect; the backend treats a repeat of
 the same session as an update, not a new session. Added after v1 shipped;
 as an optional field it does not bump `v` (see Versioning).
 
+`status` (string or null, optional) is F1's `SessionStatus`, lowercased:
+`inactive` (before the start), `started` (lights out, and again after a
+red-flag restart), `aborted` (red flag: the session is suspended),
+`finished`, `finalised`, `ends`. Ingestion reads the newest entry of
+`SessionData.StatusSeries` from this session, falling back to
+`SessionInfo.SessionStatus` (archive downloads have only the latter), and
+sends `session_start` again whenever it changes. Null when unknown. The
+backend holds back start-dependent numbers (predictions, strategy, tyre
+wear, gaps) until `started`, and freezes them while `aborted`. Added
+after v1 shipped; optional, so it does not bump `v`.
+
 The driver roster arrives here rather than being inferred from timing
 updates, because `timing_records.driver_id` is a foreign key — the
 `drivers` rows have to exist before the first timing row can be

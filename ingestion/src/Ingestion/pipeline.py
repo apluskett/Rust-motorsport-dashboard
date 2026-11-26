@@ -25,8 +25,9 @@ from shaping import (
 
 logger = logging.getLogger(__name__)
 
-# A change to any of these may change the session_start payload.
-_SESSION_TOPICS = ("SessionInfo", "DriverList", "LapCount")
+# A change to any of these may change the session_start payload
+# (SessionData carries the session status).
+_SESSION_TOPICS = ("SessionInfo", "DriverList", "LapCount", "SessionData")
 
 
 class Sink(Protocol):
@@ -92,6 +93,7 @@ class Pipeline:
             payload["event_name"],
             payload["session_type"],
             payload["total_laps"],
+            payload["status"],
             tuple(sorted(d["driver_number"] for d in payload["drivers"])),
         )
         if key != self._session_key:
@@ -99,7 +101,7 @@ class Pipeline:
             logger.info(
                 f"Session: {payload['season']} {payload['event_name']} "
                 f"{payload['session_type']}, {len(payload['drivers'])} drivers, "
-                f"total_laps={payload['total_laps']}"
+                f"total_laps={payload['total_laps']}, status={payload['status']}"
             )
             self.sink.set_session(payload)
 

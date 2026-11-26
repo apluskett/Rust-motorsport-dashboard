@@ -361,6 +361,10 @@ struct Record {
     /// On a `board` record: why there are no predictions.
     paused: Option<String>,
 
+    /// On a `board` record during a red flag: the predictions are the last
+    /// ones from before it.
+    frozen: Option<String>,
+
     /// What each candidate strategy is worth for our car. Absent on a
     /// board record and on older backends.
     #[serde(default)]
@@ -629,7 +633,7 @@ fn to_view(record: &Record) -> DashboardView {
     view.tyre_fit_detail = tyre_fit_detail(record);
     view.predictions = place_predictions(record);
     view.field = field_predictions(record);
-    view.predictions_note = record.paused.clone();
+    view.predictions_note = record.paused.clone().or_else(|| record.frozen.clone());
     view.track = record.event_name.as_deref().and_then(track::for_event);
     view.cars_on_track = view
         .track
@@ -1352,6 +1356,19 @@ mod tests {
         let view = to_view(&serde_json::from_str(&record(true)).unwrap());
         assert_eq!(view.tyre_wear, None);
         assert_eq!(view.tyre_fit_detail, "");
+    }
+
+    #[test]
+    fn frozen_predictions_stay_on_screen_with_a_note() {
+        let json = record(true).replacen(
+            r#""type": "prediction","#,
+            r#""type": "board", "frozen": "Red flag: frozen at lap 12 until the restart.","#,
+            1,
+        );
+        let html = render(&json).unwrap();
+        assert!(html.contains("frozen-note"));
+        assert!(html.contains("frozen at lap 12"));
+        assert!(html.contains("Predicted finishing order"));
     }
 
     #[test]

@@ -52,6 +52,7 @@ body {
 }
 
 .placeholder { color: var(--muted); font-size: 12px; text-align: center; }
+.frozen-note { color: var(--yellow, #e6c229); font-size: 12px; margin: 0 0 8px; }
 
 .dot {
   display: inline-block;

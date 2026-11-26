@@ -305,6 +305,9 @@ class FeedState:
 
     def __init__(self) -> None:
         self._topics: dict[str, dict] = {}
+        # Every topic this feed has carried, across sessions (a live feed
+        # carries SessionData; an archive download doesn't).
+        self.seen: set[str] = set()
 
     def session_key(self) -> Any:
         """F1's id for the session the feed is on (SessionInfo.Key); None
@@ -325,6 +328,7 @@ class FeedState:
         for topic, payload in snapshot.items():
             if not isinstance(payload, dict):
                 continue
+            self.seen.add(topic)
             self._topics[topic] = _merge({}, payload)
             if topic in ("TimingData", "TimingAppData"):
                 for key in _driver_lines(payload):
@@ -338,6 +342,7 @@ class FeedState:
         """
         if not isinstance(payload, dict):
             return {}  # .z topics are base64 strings; nothing to merge
+        self.seen.add(topic)
 
         if topic == "SessionInfo" and self._is_new_session(payload):
             for name in _SESSION_SCOPED_TOPICS:
@@ -455,6 +460,65 @@ def _shape_driver(key: str, entry: dict) -> dict | None:
     }
 
 
+# F1's SessionStatus values and their contract spelling.
+_SESSION_STATUSES = {
+    "Inactive": "inactive",
+    "Started": "started",
+    "Aborted": "aborted",
+    "Finished": "finished",
+    "Finalised": "finalised",
+    "Ends": "ends",
+}
+# StatusSeries entries older than this before the session's start belong to
+# an earlier session: F1 resends the previous session's history when the
+# feed moves on (qualifying -> race on one connection).
+_STATUS_LOOKBACK = timedelta(hours=6)
+
+
+def session_status(state: FeedState) -> str | None:
+    """The session's status in contract spelling, or None if unknown.
+
+    The newest SessionData.StatusSeries entry from this session (it carries
+    every change, red-flag Aborted -> Started included). SessionInfo's own
+    SessionStatus is used only on a feed that never carries SessionData (an
+    archive download): live, F1 has sent the race's first SessionInfo with
+    a stale "Started" an hour before lights out (captures/2026-11-01.jsonl).
+    On a feed with SessionData, a session with nothing in the series yet
+    hasn't started: F1 adds Started at lights out, and a snapshot taken
+    mid-session carries the whole series.
+    """
+    info = state.topic("SessionInfo")
+    start = _session_start_utc(info)
+    series = state.topic("SessionData").get("StatusSeries")
+    newest: str | None = None
+    if isinstance(series, dict):
+        entries = sorted(
+            (
+                (int(k), v)
+                for k, v in series.items()
+                if k.isdigit() and isinstance(v, dict)
+            ),
+            key=lambda kv: kv[0],
+        )
+        for _, entry in entries:
+            status = entry.get("SessionStatus")
+            if status not in _SESSION_STATUSES:
+                continue
+            if start is not None:
+                try:
+                    when = parse_utc(entry.get("Utc"))
+                except (TypeError, ValueError):
+                    continue
+                if when < start - _STATUS_LOOKBACK:
+                    continue
+            newest = status
+    if newest is None:
+        if "SessionData" in state.seen:
+            return "inactive" if info else None
+        newest = info.get("SessionStatus")
+    return _SESSION_STATUSES.get(newest) if isinstance(newest, str) else None
+
+
 def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
     """A contract ``session_start`` payload from SessionInfo + DriverList.
 
@@ -509,6 +573,7 @@ def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
         else None,
         "started_at": format_utc(started) if started else None,
         "total_laps": _int_in(state.topic("LapCount").get("TotalLaps"), 1),
+        "status": session_status(state),
         "source": source,
         "drivers": drivers,
     }

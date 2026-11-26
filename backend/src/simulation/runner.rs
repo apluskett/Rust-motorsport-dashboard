@@ -36,7 +36,7 @@ use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use super::tyre_fit::{self, FitLap, TyreFit};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
-use crate::race_state::state::FlagState;
+use crate::race_state::state::{FlagState, SessionStatus};
 use crate::strategy::{self, StrategyOption};
 
 /// Fixed tyre numbers for every track.
@@ -188,6 +188,10 @@ pub struct PredictionRecord {
     /// with TYRE_FIT off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tyre_fit: Option<TyreFit>,
+    /// On a `board` record during a red flag: the predictions shown are
+    /// the last ones from before it, and say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<String>,
 }
 
 /// Everything a run needs, copied out from under the lock.
@@ -200,6 +204,10 @@ pub struct RunInputs {
     pub total_laps: Option<u32>,
     pub leader_laps: u32,
     pub track_status: FlagState,
+    /// F1's session status, if ingestion sends it.
+    pub session_status: Option<SessionStatus>,
+    /// The session has been started (lights out) at some point.
+    pub lights_out: bool,
     pub drivers: Vec<GridDriver>,
     pub board: Vec<BoardRow>,
     /// Every car's completed laps, for the tyre fit.
@@ -297,10 +305,42 @@ impl RunInputs {
             total_laps: meta.and_then(|m| m.total_laps),
             leader_laps: live.leader_laps(),
             track_status: live.flag(),
+            session_status: meta.and_then(|m| m.status),
+            lights_out: live.lights_out,
             drivers,
             board,
             laps,
         }
+    }
+}
+
+/// Why the start-dependent numbers (predictions, strategy, tyre wear, gaps)
+/// aren't being updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// A race that hasn't had lights out yet: grid order and formation
+    /// laps say nothing about the race, so nothing is shown.
+    BeforeStart,
+    /// A red flag: cars are stopped. The last predictions stay on screen,
+    /// marked as frozen, until the restart.
+    RedFlag,
+}
+
+pub const WAITING_FOR_START: &str = "waiting for lights out";
+
+/// Whether to hold. Before the start needs the session status (without it
+/// runs go ahead as before); a red flag is either F1's `Aborted` status or
+/// TrackStatus 5.
+pub fn hold(inputs: &RunInputs) -> Option<Hold> {
+    let race = inputs.session_type.as_deref() == Some("R");
+    if race && inputs.session_status.is_some() && !inputs.lights_out {
+        Some(Hold::BeforeStart)
+    } else if inputs.session_status == Some(SessionStatus::Aborted)
+        || inputs.track_status == FlagState::Red
+    {
+        Some(Hold::RedFlag)
+    } else {
+        None
     }
 }
 
@@ -381,13 +421,32 @@ pub fn board_record(
         LatestRun::Ran(run) if run.session_id == inputs.session_id => Some(run.as_ref()),
         _ => None,
     };
-    let paused = match latest {
-        LatestRun::Skipped(reason) => Some(pause_message(inputs.track_status, reason)),
+    let held = hold(&inputs);
+    // Before the start nothing from an earlier run applies either.
+    let ran = ran.filter(|_| held != Some(Hold::BeforeStart));
+    let paused = match (held, latest) {
+        (Some(Hold::BeforeStart), _) => Some(pause_message(inputs.track_status, WAITING_FOR_START)),
+        (_, LatestRun::Skipped(reason)) => Some(pause_message(inputs.track_status, reason)),
         _ => None,
     };
-    let focus = settings
+    let frozen = match (held, ran) {
+        (Some(Hold::RedFlag), Some(run)) => Some(format!(
+            "Red flag: frozen at lap {} until the restart.",
+            run.lap
+        )),
+        _ => None,
+    };
+    let mut focus = settings
         .focus_driver
         .and_then(|n| focus_view(&inputs.board, ran.map(|r| r.predictions.as_slice()), n));
+    if held == Some(Hold::BeforeStart)
+        && let Some(focus) = &mut focus
+    {
+        // Gaps on the grid aren't gaps in the race.
+        for n in [&mut focus.ahead, &mut focus.behind].into_iter().flatten() {
+            n.gap_ms = None;
+        }
+    }
     PredictionRecord {
         kind: "board",
         paused,
@@ -412,6 +471,7 @@ pub fn board_record(
         focus,
         strategy: ran.map_or_else(Vec::new, |r| r.strategy.clone()),
         tyre_fit: ran.and_then(|r| r.tyre_fit.clone()),
+        frozen,
     }
 }
 
@@ -501,6 +561,7 @@ pub fn run_once(
         focus,
         strategy,
         tyre_fit: fit,
+        frozen: None,
     })
 }
 
@@ -553,6 +614,22 @@ async fn simulation_loop(
     while trigger.changed().await.is_ok() {
         let _ = trigger.borrow_and_update();
         let inputs = RunInputs::from_live(&*state.live.read().await);
+
+        match hold(&inputs) {
+            // The board loop says why; drop any run from before the start.
+            Some(Hold::BeforeStart) => {
+                *latest.write().await = LatestRun::Skipped(WAITING_FOR_START.into());
+                tokio::time::sleep(settings.min_interval).await;
+                continue;
+            }
+            // Keep the last run on screen, frozen; don't replace it with
+            // one built from stopped cars.
+            Some(Hold::RedFlag) => {
+                tokio::time::sleep(settings.min_interval).await;
+                continue;
+            }
+            None => {}
+        }
 
         let job_settings = Arc::clone(&settings);
         let outcome = tokio::task::spawn_blocking(move || run_once(inputs, &job_settings)).await;
@@ -712,6 +789,7 @@ mod tests {
                 circuit: None,
                 started_at: None,
                 total_laps: Some(71),
+                status: None,
                 source: "test".into(),
                 drivers: [4, 44, 81]
                     .into_iter()
@@ -909,5 +987,88 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "{\"a\":1}\n{\"a\":2}\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_held_without_a_session_status() {
+        let inputs = RunInputs::from_live(&live_race());
+        assert_eq!(hold(&inputs), None);
+    }
+
+    #[test]
+    fn start_dependent_numbers_wait_for_lights_out() {
+        let mut inputs = RunInputs::from_live(&live_race());
+        inputs.session_status = Some(SessionStatus::Inactive);
+        assert_eq!(hold(&inputs), Some(Hold::BeforeStart));
+
+        // A finished run from the formation lap is not shown.
+        let run = run_once(inputs.clone(), &settings(Some(44))).unwrap();
+        let board = board_record(
+            inputs.clone(),
+            &settings(Some(44)),
+            &LatestRun::Ran(Arc::new(run)),
+        );
+        assert!(board.predictions.is_empty());
+        assert!(board.strategy.is_empty());
+        assert!(board.tyre_fit.is_none());
+        assert!(board.paused.unwrap().contains(WAITING_FOR_START));
+        let focus = board.focus.unwrap();
+        assert!(focus.outcome.is_none());
+        assert!(
+            focus
+                .ahead
+                .iter()
+                .chain(&focus.behind)
+                .all(|n| n.gap_ms.is_none())
+        );
+
+        // Lights out: everything goes ahead.
+        inputs.session_status = Some(SessionStatus::Started);
+        inputs.lights_out = true;
+        assert_eq!(hold(&inputs), None);
+    }
+
+    #[test]
+    fn a_red_flag_freezes_the_last_predictions() {
+        let mut inputs = RunInputs::from_live(&live_race());
+        let run = Arc::new(run_once(inputs.clone(), &settings(None)).unwrap());
+
+        // Aborted, after the race started: a red flag, not a new start.
+        inputs.session_status = Some(SessionStatus::Aborted);
+        inputs.lights_out = true;
+        assert_eq!(hold(&inputs), Some(Hold::RedFlag));
+        let board = board_record(
+            inputs.clone(),
+            &settings(None),
+            &LatestRun::Ran(Arc::clone(&run)),
+        );
+        assert_eq!(board.predictions, run.predictions);
+        assert!(board.frozen.unwrap().contains("lap 30"));
+
+        // TrackStatus 5 alone does the same.
+        inputs.session_status = None;
+        inputs.track_status = FlagState::Red;
+        assert_eq!(hold(&inputs), Some(Hold::RedFlag));
+    }
+
+    #[test]
+    fn lights_out_survives_a_red_flag_and_clears_on_a_new_session() {
+        let mut live = live_race();
+        let mut start = |status| SessionStart {
+            season: 2025,
+            event_name: "São Paulo Grand Prix".into(),
+            session_type: "R".into(),
+            circuit: None,
+            started_at: None,
+            total_laps: Some(71),
+            status: Some(status),
+            source: "test".into(),
+            drivers: vec![],
+        };
+        live.apply_session(7, &start(SessionStatus::Started));
+        live.apply_session(7, &start(SessionStatus::Aborted));
+        assert!(live.lights_out);
+        live.apply_session(8, &start(SessionStatus::Inactive));
+        assert!(!live.lights_out);
     }
 }

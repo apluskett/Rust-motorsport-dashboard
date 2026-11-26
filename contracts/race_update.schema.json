@@ -59,6 +59,9 @@
         "circuit": { "type": ["string", "null"] },
         "started_at": { "type": ["string", "null"], "format": "date-time" },
         "total_laps": { "type": ["integer", "null"], "minimum": 1 },
+        "status": {
+          "enum": ["inactive", "started", "aborted", "finished", "finalised", "ends", null]
+        },
         "source": { "type": "string", "minLength": 1 },
         "drivers": {
           "type": "array",

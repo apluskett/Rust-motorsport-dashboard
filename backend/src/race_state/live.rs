@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use chrono::DateTime;
 
-use super::state::{CarPosition, CarPositions, FlagState, RaceState, SessionStart, TrackStatus};
+use super::state::{
+    CarPosition, CarPositions, FlagState, RaceState, SessionStart, SessionStatus, TrackStatus,
+};
 
 /// Clean laps kept per driver for estimating pace.
 const RECENT_LAPS: usize = 5;
@@ -32,6 +34,8 @@ pub struct SessionMeta {
     pub event_name: String,
     pub session_type: String,
     pub total_laps: Option<u32>,
+    /// F1's session status; `None` when ingestion doesn't send it.
+    pub status: Option<SessionStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -122,6 +126,9 @@ pub struct LiveRace {
     /// Some car has a completed-lap count: the race is under way. F1 sends
     /// no lap count before the leader first crosses the line.
     pub race_started: bool,
+    /// The session has been `Started` at some point (lights out). Stays
+    /// set through a red flag: the race already began.
+    pub lights_out: bool,
     /// Flag changes this session as (epoch ms, state), in time order. Each
     /// state lasts until the next change; before the first, green.
     pub flags: Vec<(i64, FlagState)>,
@@ -148,7 +155,11 @@ impl LiveRace {
             self.positions.clear();
             self.trails.clear();
             self.race_started = false;
+            self.lights_out = false;
             self.flags.clear();
+        }
+        if start.status == Some(SessionStatus::Started) {
+            self.lights_out = true;
         }
         self.session_id = Some(session_id);
         self.session = Some(SessionMeta {
@@ -156,6 +167,7 @@ impl LiveRace {
             event_name: start.event_name.clone(),
             session_type: start.session_type.clone(),
             total_laps: start.total_laps,
+            status: start.status,
         });
         self.roster = start
             .drivers
@@ -356,6 +368,7 @@ mod tests {
             circuit: None,
             started_at: None,
             total_laps,
+            status: None,
             source: "test".into(),
             drivers: [4, 44]
                 .into_iter()

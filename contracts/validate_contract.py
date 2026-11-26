@@ -127,6 +127,9 @@ def main():
         ("seq of zero", with_envelope(timing_update, seq=0), False),
         ("invalid session_type", with_payload(session_start, session_type="FP4"), False),
         ("empty driver roster", with_payload(session_start, drivers=[]), False),
+        ("session_start with a status", with_payload(session_start, status="started"), True),
+        ("session_start with a null status", with_payload(session_start, status=None), True),
+        ("status in F1's own casing", with_payload(session_start, status="Started"), False),
     ]
 
     failures = 0
