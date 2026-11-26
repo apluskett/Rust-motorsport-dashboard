@@ -572,7 +572,14 @@ fn blank_view() -> DashboardView {
 
 fn to_view(record: &Record) -> DashboardView {
     let mut view = blank_view();
-    view.lap = record.lap;
+    // The backend counts laps the leader has completed (0 all through lap
+    // 1); F1's TV graphic shows the lap being run. Show the TV number,
+    // capped so the finish reads 71 / 71, not 72 / 71. Sessions without a
+    // lap count (practice, qualifying) keep the completed count.
+    view.lap = match record.total_laps {
+        Some(total) => (record.lap + 1).min(total),
+        None => record.lap,
+    };
     view.total_laps = record.total_laps.unwrap_or(record.lap);
     view.session = session(record);
     view.tyres = record
@@ -1165,7 +1172,7 @@ mod tests {
 
         let html = render(board).unwrap();
         assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
-        assert!(html.contains("3 / 71"));
+        assert!(html.contains("4 / 71")); // 3 completed: on lap 4
         assert!(html.contains("Safety car"));
         assert!(html.contains("Paused under the safety car"));
         assert!(!html.contains("Waiting for simulation"));
@@ -1178,7 +1185,7 @@ mod tests {
     fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
         assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
-        assert!(html.contains("12 / 71"));
+        assert!(html.contains("13 / 71")); // 12 completed: on lap 13
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"car-feed\""));
 
@@ -1214,7 +1221,8 @@ mod tests {
 
         assert!(matches!(view.cars_on_track[1].role, CarRole::Behind));
 
-        assert_eq!((view.lap, view.total_laps), (12, 71));
+        // 12 laps completed: the leader is on lap 13.
+        assert_eq!((view.lap, view.total_laps), (13, 71));
         assert_eq!(view.tyres.as_deref(), Some("MEDIUM · 9 laps · 1 stop"));
         assert_eq!(view.session, "Race");
     }
@@ -1226,6 +1234,26 @@ mod tests {
         assert_eq!(view.session, "Race · Safety car");
         // No focus car: no tyres to show, rather than someone else's.
         assert_eq!(view.tyres, None);
+    }
+
+    #[test]
+    fn lap_counter_shows_the_lap_being_run() {
+        let lap = |completed: u32, total: &str| {
+            let json = format!(
+                r#"{{"type": "board", "lap": {completed}, "total_laps": {total},
+                "board": [], "predictions": []}}"#
+            );
+            let view = to_view(&serde_json::from_str(&json).unwrap());
+            (view.lap, view.total_laps)
+        };
+        // Lights out until the leader first crosses the line: lap 1, not 0.
+        assert_eq!(lap(0, "71"), (1, 71));
+        assert_eq!(lap(49, "71"), (50, 71));
+        // Last lap, and after the flag: never 72 / 71.
+        assert_eq!(lap(70, "71"), (71, 71));
+        assert_eq!(lap(71, "71"), (71, 71));
+        // No lap count (practice, qualifying): unchanged.
+        assert_eq!(lap(5, "null"), (5, 5));
     }
 
     #[test]
