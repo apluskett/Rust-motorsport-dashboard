@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "weather",
+  "seq": 2211,
+  "sent_at": "2026-11-22T04:41:07.512Z",
+  "payload": {
+    "recorded_at": "2026-11-22T04:41:07.000Z",
+    "air_temp_c": 11.6,
+    "track_temp_c": 13.1,
+    "humidity_pct": 37.9,
+    "pressure_hpa": 945.0,
+    "rainfall": false,
+    "wind_speed_ms": 1.4,
+    "wind_direction_deg": 204
+  }
+}

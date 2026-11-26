@@ -3,7 +3,9 @@
 //! On connect a client gets a `hello`, then the latest prediction (so a
 //! dashboard opened mid-race isn't blank until the next run), then each new
 //! one as it is made. Messages are the JSON `PredictionRecord`s from
-//! `simulation/runner.rs`. Anything the client sends is ignored.
+//! `simulation/runner.rs`. The one thing a client may send is
+//! `{"type": "watch", "drivers": [...]}`: the cars its viewers have chosen,
+//! which the runner compares strategies for (`app::Watched`).
 
 use axum::{
     extract::{
@@ -29,8 +31,20 @@ async fn send_text(socket: &mut WebSocket, text: &str) -> bool {
         .is_ok()
 }
 
+/// `{"type": "watch", "drivers": [4, 81]}` from a client: the cars its
+/// viewers have chosen, replacing what it said before.
+#[derive(serde::Deserialize)]
+struct Watch {
+    #[serde(rename = "type")]
+    kind: String,
+    drivers: Vec<u32>,
+}
+
+static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 async fn handle_browser_socket(mut socket: WebSocket, state: AppState) {
     println!("Browser client connected");
+    let connection = NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     // Subscribe before reading the latest, so nothing made in between is missed.
     let mut predictions = state.predictions.subscribe();
@@ -66,10 +80,21 @@ async fn handle_browser_socket(mut socket: WebSocket, state: AppState) {
                     eprintln!("WebSocket error: {error}");
                     break;
                 }
-                Some(Ok(_)) => {} // Ignore text, binary, ping and pong.
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(watch) = serde_json::from_str::<Watch>(&text)
+                        && watch.kind == "watch"
+                    {
+                        let mut drivers = watch.drivers;
+                        drivers.retain(|&n| n <= 199);
+                        drivers.truncate(22);
+                        state.watched.set(connection, drivers);
+                    }
+                }
+                Some(Ok(_)) => {} // Ignore binary, ping and pong.
             },
         }
     }
 
+    state.watched.set(connection, Vec::new());
     println!("Browser client disconnected");
 }

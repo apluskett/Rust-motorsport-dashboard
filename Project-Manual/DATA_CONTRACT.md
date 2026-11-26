@@ -58,7 +58,7 @@ Every message is a JSON object with a `type` discriminator:
 | Field | Type | Notes |
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
-| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, or `heartbeat`. |
+| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, `race_control`, `weather`, or `heartbeat`. |
 | `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
@@ -313,6 +313,82 @@ the race (no new simulation run); they only move the cars on the
 dashboard's map. The track outline (`frontend/static/tracks/`) is built in
 the same coordinate system, so the frontend rotates and flips each point
 the same way the outline was and the car lands on the track.
+
+### `race_control`
+
+A flag from F1's race control. Added after v1 shipped; as a new `type`
+it does not bump `v`.
+
+```json
+{
+  "v": 1,
+  "type": "race_control",
+  "seq": 2210,
+  "sent_at": "2025-11-09T17:50:24.512Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:50:24.000Z",
+    "flag": "blue",
+    "scope": "driver",
+    "sector": null,
+    "driver_number": 44,
+    "lap": 35,
+    "message": "WAVED BLUE FLAG FOR CAR 44 (HAM) TIMED AT 14:50:23"
+  }
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `recorded_at` | string | yes | F1's time for the message. |
+| `flag` | string | yes | `green`, `yellow`, `double_yellow`, `clear`, `red`, `chequered`, `blue`, `black_and_white`, `black`, `black_and_orange`. |
+| `scope` | string | yes | `track`, `sector` (a marshal sector) or `driver` (one car). |
+| `sector` | integer or null | yes | The marshal sector, for `scope: sector`. |
+| `driver_number` | integer or null | yes | The car, for `scope: driver`. |
+| `lap` | integer or null | yes | The leader's lap, when F1 gives one. |
+| `message` | string | yes | Race control's own text, for the dashboard. |
+
+Only F1's `RaceControlMessages` with `Category: Flag` are sent; penalties,
+track limits and the like are not (yet). The dashboard colours the top
+bar with the flag shown to the viewer's car: driver flags (`blue`,
+`black_and_white`, ...) are for that car only, and `chequered` ends the
+session. Sector yellows name a marshal sector, not a car, so they are
+not attributed to a driver; the whole-track `yellow` comes from
+`track_status`.
+
+Like `track_status`, ingestion resends the session's whole race-control
+history after `session_start` on every new connection, and the backend
+treats a message it already has (same `recorded_at` and `message`) as a
+repeat.
+
+### `weather`
+
+The latest weather reading at the track, from F1's `WeatherData` (about
+once a minute). Added after v1 shipped; as a new `type` it does not bump
+`v`.
+
+```json
+{
+  "v": 1,
+  "type": "weather",
+  "seq": 2211,
+  "sent_at": "2026-11-22T04:41:07.512Z",
+  "payload": {
+    "recorded_at": "2026-11-22T04:41:07.000Z",
+    "air_temp_c": 11.6,
+    "track_temp_c": 13.1,
+    "humidity_pct": 37.9,
+    "pressure_hpa": 945.0,
+    "rainfall": false,
+    "wind_speed_ms": 1.4,
+    "wind_direction_deg": 204
+  }
+}
+```
+
+Every reading is a number (or `rainfall` a boolean), or `null` when F1
+didn't send it or sent something unreadable. Ingestion sends `weather`
+when the reading changes, and again after `session_start` on every new
+connection. Each replaces the last; there is no history.
 
 ### `heartbeat`
 

@@ -109,6 +109,57 @@ pub struct SessionStart {
     pub drivers: Vec<SessionDriver>,
 }
 
+/// A flag from race control, from a `race_control` message. See
+/// DATA_CONTRACT.md.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RaceControl {
+    pub recorded_at: String,
+    pub flag: Flag,
+    pub scope: FlagScope,
+    pub sector: Option<u32>,
+    pub driver_number: Option<u32>,
+    pub lap: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flag {
+    Green,
+    Yellow,
+    DoubleYellow,
+    Clear,
+    Red,
+    Chequered,
+    Blue,
+    BlackAndWhite,
+    Black,
+    BlackAndOrange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagScope {
+    Track,
+    Sector,
+    Driver,
+}
+
+/// The latest weather at the track, from a `weather` message.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    pub recorded_at: String,
+    pub air_temp_c: Option<f64>,
+    pub track_temp_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
+    pub rainfall: Option<bool>,
+    pub wind_speed_ms: Option<f64>,
+    pub wind_direction_deg: Option<u32>,
+}
+
 /// Where the session is, from F1's SessionStatus. See DATA_CONTRACT.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -54,6 +54,8 @@ def main():
     heartbeat = load("heartbeat")
     track_status = load("track_status")
     car_positions = load("car_positions")
+    race_control = load("race_control")
+    weather = load("weather")
 
     # (description, message, should_be_accepted)
     cases = [
@@ -130,6 +132,14 @@ def main():
         ("session_start with a status", with_payload(session_start, status="started"), True),
         ("session_start with a null status", with_payload(session_start, status=None), True),
         ("status in F1's own casing", with_payload(session_start, status="Started"), False),
+        ("valid race_control", race_control, True),
+        ("track-wide flag, no car or sector", with_payload(race_control, scope="track", driver_number=None, lap=None), True),
+        ("flag not in the enum", with_payload(race_control, flag="purple"), False),
+        ("race_control without its message", without(race_control, "message"), False),
+        ("valid weather", weather, True),
+        ("weather with unknown readings", with_payload(weather, air_temp_c=None, rainfall=None), True),
+        ("humidity over 100%", with_payload(weather, humidity_pct=140), False),
+        ("rainfall as a string", with_payload(weather, rainfall="0"), False),
     ]
 
     failures = 0

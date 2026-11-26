@@ -88,6 +88,12 @@ class BackendLink:
         # part-way through the old list starts over.
         self._track: list[dict] = []
         self._track_epoch = 0
+        # Race-control flags this session, oldest first; resent on every
+        # connection like _track (the backend drops repeats).
+        self._race_control: list[dict] = []
+        # The newest weather reading, and its version (sent when it changes).
+        self._weather: dict | None = None
+        self._weather_version = 0
         # Car position samples not yet sent, oldest first (see module doc).
         self._positions: list[dict] = []
         self._inflight: dict | None = None  # a timing payload sent but not answered
@@ -135,6 +141,8 @@ class BackendLink:
                 # (Not on the first session: F1 sends TrackStatus before the
                 # driver list, so statuses from before it are this session's.)
                 self._track = []
+                self._race_control = []
+                self._weather = None
                 self._track_epoch += 1
                 self._positions = []
             self._session_key = key
@@ -146,6 +154,18 @@ class BackendLink:
         doc. One that arrives before the session is held until it starts."""
         with self._lock:
             self._track.append(payload)
+
+    def submit_race_control(self, payload: dict) -> None:
+        """A race-control flag. Kept for the session and resent on every
+        connection; never dropped."""
+        with self._lock:
+            self._race_control.append(payload)
+
+    def set_weather(self, payload: dict) -> None:
+        """The newest weather reading; only the latest is kept."""
+        with self._lock:
+            self._weather = payload
+            self._weather_version += 1
 
     def submit_positions(self, payload: dict) -> None:
         """Car position samples, sent with the next car_positions message."""
@@ -227,6 +247,7 @@ class BackendLink:
             seq = 0
             sent_version = None
             track_epoch, track_sent = None, 0
+            race_control_sent, weather_sent = 0, None
             last_sent = time.monotonic()
 
             def send(kind: str, payload: dict) -> None:
@@ -247,10 +268,19 @@ class BackendLink:
                     with self._lock:
                         if self._track_epoch != track_epoch:
                             track_epoch, track_sent = self._track_epoch, 0
+                            race_control_sent, weather_sent = 0, None
                         unsent = self._track[track_sent:]
+                        flags = self._race_control[race_control_sent:]
+                        weather, weather_version = self._weather, self._weather_version
                     for status in unsent:
                         send("track_status", status)
                         track_sent += 1
+                    for flag in flags:
+                        send("race_control", flag)
+                        race_control_sent += 1
+                    if weather is not None and weather_version != weather_sent:
+                        send("weather", weather)
+                        weather_sent = weather_version
 
                     with self._lock:
                         samples, self._positions = self._positions, []

@@ -496,6 +496,33 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         state.board_changed();
                     }
 
+                    "race_control" | "weather" => {
+                        // Flags and weather belong to a session, and only
+                        // change what the dashboard shows: no new
+                        // simulation run, just a board update.
+                        let applied = if session_id.is_none() {
+                            Err("session_not_started")
+                        } else {
+                            let mut live = state.live.write().await;
+                            apply_side_message(&mut live, &message.message_type, message.payload)
+                        };
+                        match applied {
+                            Ok(()) => state.board_changed(),
+                            Err(reason) => {
+                                eprintln!(
+                                    "{} rejected for seq {seq}: {reason}",
+                                    message.message_type
+                                );
+                                if !send_response(&mut socket, RaceResponse::nack(seq, reason))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
                     "heartbeat" => {}
 
                     unknown_type => {
@@ -537,6 +564,30 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     }
 
     println!("WebSocket connection closed");
+}
+
+/// A `race_control` or `weather` payload, parsed, validated and applied
+/// to the live race; the nack reason if not.
+fn apply_side_message(
+    live: &mut race_state::live::LiveRace,
+    kind: &str,
+    payload: serde_json::Value,
+) -> Result<(), &'static str> {
+    use race_state::state::{RaceControl, Weather};
+    use race_state::validation::{validate_race_control, validate_weather};
+    let result = match kind {
+        "race_control" => {
+            let flag: RaceControl = serde_json::from_value(payload).map_err(|_| "malformed")?;
+            validate_race_control(&flag).map_err(|_| "failed_validation")?;
+            live.apply_race_control(&flag)
+        }
+        _ => {
+            let weather: Weather = serde_json::from_value(payload).map_err(|_| "malformed")?;
+            validate_weather(&weather).map_err(|_| "failed_validation")?;
+            live.apply_weather(&weather)
+        }
+    };
+    result.map_err(|_| "failed_validation")
 }
 
 /// Every route the backend serves. Separate from `main` so the integration

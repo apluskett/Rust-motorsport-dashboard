@@ -12,8 +12,10 @@
 use std::collections::BTreeMap;
 
 use super::live::{LiveError, LiveRace};
-use super::state::{CarPositions, RaceMessage, RaceState, SessionStart, TrackStatus};
-use super::validation::validate_race_state;
+use super::state::{
+    CarPositions, RaceControl, RaceMessage, RaceState, SessionStart, TrackStatus, Weather,
+};
+use super::validation::{validate_race_control, validate_race_state, validate_weather};
 
 /// What a message did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub enum Applied {
     Timing,
     TrackStatus,
     Positions,
+    RaceControl,
+    Weather,
     Heartbeat,
 }
 
@@ -119,6 +123,24 @@ impl Feed {
                     serde_json::from_value(message.payload).map_err(parse_err)?;
                 self.live.apply_positions(&positions);
                 Ok(Applied::Positions)
+            }
+            "race_control" => {
+                let flag: RaceControl =
+                    serde_json::from_value(message.payload).map_err(parse_err)?;
+                validate_race_control(&flag).map_err(FeedError::FailedValidation)?;
+                self.live
+                    .apply_race_control(&flag)
+                    .map_err(|e| FeedError::FailedValidation(format!("{e:?}")))?;
+                Ok(Applied::RaceControl)
+            }
+            "weather" => {
+                let weather: Weather =
+                    serde_json::from_value(message.payload).map_err(parse_err)?;
+                validate_weather(&weather).map_err(FeedError::FailedValidation)?;
+                self.live
+                    .apply_weather(&weather)
+                    .map_err(|e| FeedError::FailedValidation(format!("{e:?}")))?;
+                Ok(Applied::Weather)
             }
             "heartbeat" => Ok(Applied::Heartbeat),
             other => Err(FeedError::UnknownType(other.to_string())),

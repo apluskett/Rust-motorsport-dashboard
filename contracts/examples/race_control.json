@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "race_control",
+  "seq": 2210,
+  "sent_at": "2025-11-09T17:50:24.512Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:50:24.000Z",
+    "flag": "blue",
+    "scope": "driver",
+    "sector": null,
+    "driver_number": 44,
+    "lap": 35,
+    "message": "WAVED BLUE FLAG FOR CAR 44 (HAM) TIMED AT 14:50:23"
+  }
+}

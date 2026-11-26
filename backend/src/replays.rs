@@ -74,6 +74,8 @@ struct Replay {
     latest: RwLock<Option<Arc<str>>>,
     /// Viewers connected now.
     viewers: AtomicU64,
+    /// Cars the viewers chose, for the strategy comparison.
+    watched: std::sync::Mutex<Vec<u32>>,
 }
 
 /// Every replay running, by id.
@@ -254,6 +256,7 @@ impl Replays {
             records: broadcast::channel(16).0,
             latest: RwLock::new(None),
             viewers: AtomicU64::new(0),
+            watched: std::sync::Mutex::new(Vec::new()),
         });
         running.insert(info.id, Arc::clone(&replay));
         drop(running);
@@ -302,6 +305,15 @@ impl Replays {
 
 /// Counts a connected viewer; dropping it uncounts them.
 pub struct Viewer(Arc<Replay>);
+
+impl Viewer {
+    /// The cars this replay's viewer has chosen.
+    pub fn watch(&self, mut drivers: Vec<u32>) {
+        drivers.retain(|&n| n <= 199);
+        drivers.truncate(22);
+        *self.0.watched.lock().unwrap_or_else(|e| e.into_inner()) = drivers;
+    }
+}
 
 impl Drop for Viewer {
     fn drop(&mut self) {
@@ -369,7 +381,12 @@ async fn play(replay: &Replay, messages: Vec<Timed>, settings: &RunnerSettings) 
         }
 
         if simulated_version != Some(version) && last_sim.elapsed() >= SIM_INTERVAL {
-            let inputs = RunInputs::from_live(&feed.live);
+            let mut inputs = RunInputs::from_live(&feed.live);
+            inputs.watched = replay
+                .watched
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             match hold(&inputs) {
                 Some(Hold::BeforeStart) => {
                     latest =

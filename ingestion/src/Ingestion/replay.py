@@ -337,6 +337,14 @@ class FileSink:
         else:
             self._write("track_status", payload)
 
+    def submit_race_control(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("race_control", payload)
+
+    def set_weather(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("weather", payload)
+
     def submit_positions(self, payload: dict) -> None:
         if self.positions and self._session_key is not None:
             self._write("car_positions", payload)

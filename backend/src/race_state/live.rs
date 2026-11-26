@@ -22,7 +22,8 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::DateTime;
 
 use super::state::{
-    CarPosition, CarPositions, FlagState, RaceState, SessionStart, SessionStatus, TrackStatus,
+    CarPosition, CarPositions, Flag, FlagScope, FlagState, RaceControl, RaceState, SessionStart,
+    SessionStatus, TrackStatus, Weather,
 };
 
 /// Clean laps kept per driver for estimating pace.
@@ -138,7 +139,21 @@ pub struct LiveRace {
     /// the last `TRAIL_MS`: the dashboard plays these back slightly behind
     /// live so cars move on F1's real timeline.
     pub trails: BTreeMap<u32, VecDeque<(i64, i64, i64)>>,
+    /// Newest weather reading this session.
+    pub weather: Option<Weather>,
+    /// Race-control flags this session as (epoch ms, flag), in time order.
+    pub race_control: Vec<(i64, RaceControl)>,
+    /// The newest F1 timestamp seen in any message: "now" on the race's
+    /// own clock, so flags age correctly in a replay too.
+    pub clock_ms: Option<i64>,
 }
+
+/// How long a flag shown to one car stays shown, after race control's
+/// message (F1 re-waves a blue flag every few seconds while it applies).
+const BLUE_FLAG_MS: i64 = 15_000;
+const BLACK_AND_WHITE_MS: i64 = 30_000;
+/// Race-control flags kept per session.
+const MAX_RACE_CONTROL: usize = 2_000;
 
 /// How much position history each car keeps for playback.
 pub const TRAIL_MS: i64 = 4_000;
@@ -157,6 +172,9 @@ impl LiveRace {
             self.race_started = false;
             self.lights_out = false;
             self.flags.clear();
+            self.weather = None;
+            self.race_control.clear();
+            self.clock_ms = None;
         }
         if start.status == Some(SessionStatus::Started) {
             self.lights_out = true;
@@ -198,6 +216,7 @@ impl LiveRace {
         // After every change at the same instant, so arrival order breaks ties.
         let index = self.flags.partition_point(|&(t, _)| t <= at);
         self.flags.insert(index, change);
+        self.tick(at);
         self.version += 1;
         Ok(())
     }
@@ -214,6 +233,7 @@ impl LiveRace {
             let Some(at) = epoch_ms(&sample.recorded_at) else {
                 continue;
             };
+            self.tick(at);
             for car in &sample.cars {
                 if !self.roster.contains_key(&car.driver_number) {
                     continue;
@@ -232,6 +252,65 @@ impl LiveRace {
             }
         }
         stored
+    }
+
+    fn tick(&mut self, at_ms: i64) {
+        self.clock_ms = Some(self.clock_ms.map_or(at_ms, |c| c.max(at_ms)));
+    }
+
+    /// Record a race-control flag; one already held (same time and text,
+    /// as resent on a reconnect) is a no-op.
+    pub fn apply_race_control(&mut self, flag: &RaceControl) -> Result<(), LiveError> {
+        let at = epoch_ms(&flag.recorded_at)
+            .ok_or_else(|| LiveError::BadTimestamp(flag.recorded_at.clone()))?;
+        if self
+            .race_control
+            .iter()
+            .any(|(t, f)| *t == at && f.message == flag.message && f.flag == flag.flag)
+        {
+            return Ok(());
+        }
+        let index = self.race_control.partition_point(|&(t, _)| t <= at);
+        self.race_control.insert(index, (at, flag.clone()));
+        if self.race_control.len() > MAX_RACE_CONTROL {
+            self.race_control.remove(0);
+        }
+        self.tick(at);
+        Ok(())
+    }
+
+    pub fn apply_weather(&mut self, weather: &Weather) -> Result<(), LiveError> {
+        let at = epoch_ms(&weather.recorded_at)
+            .ok_or_else(|| LiveError::BadTimestamp(weather.recorded_at.clone()))?;
+        self.weather = Some(weather.clone());
+        self.tick(at);
+        Ok(())
+    }
+
+    /// The flag race control is showing car `driver` now, if any: the
+    /// newest driver flag for it, while it lasts (blue 15 s, black and
+    /// white 30 s, black and black-and-orange the rest of the session).
+    pub fn driver_flag(&self, driver: u32) -> Option<&RaceControl> {
+        let now = self.clock_ms?;
+        let (at, flag) = self
+            .race_control
+            .iter()
+            .rev()
+            .find(|(_, f)| f.scope == FlagScope::Driver && f.driver_number == Some(driver))?;
+        let lasts = match flag.flag {
+            Flag::Blue => BLUE_FLAG_MS,
+            Flag::BlackAndWhite => BLACK_AND_WHITE_MS,
+            Flag::Black | Flag::BlackAndOrange => i64::MAX,
+            _ => return None,
+        };
+        (now.saturating_sub(*at) <= lasts).then_some(flag)
+    }
+
+    /// Race control has shown the chequered flag this session.
+    pub fn chequered(&self) -> bool {
+        self.race_control
+            .iter()
+            .any(|(_, f)| f.scope == FlagScope::Track && f.flag == Flag::Chequered)
     }
 
     /// The flag state now: the latest change, or green before any.
@@ -261,6 +340,9 @@ impl LiveRace {
         });
         if update.lap_number.is_some() {
             self.race_started = true;
+        }
+        if let Some(at) = epoch_ms(&update.recorded_at) {
+            self.tick(at);
         }
         let car = self.drivers.entry(update.driver_number).or_default();
 
@@ -790,5 +872,73 @@ mod tests {
         let v = race.version;
         race.apply_timing(&update(4)).unwrap();
         assert_eq!(race.version, v + 1);
+    }
+
+    fn flag_for(driver: u32, flag: Flag, at: &str) -> RaceControl {
+        RaceControl {
+            recorded_at: at.into(),
+            flag,
+            scope: FlagScope::Driver,
+            sector: None,
+            driver_number: Some(driver),
+            lap: None,
+            message: format!("{flag:?} FLAG FOR CAR {driver}"),
+        }
+    }
+
+    #[test]
+    fn a_blue_flag_lasts_a_few_seconds_on_the_race_clock() {
+        let mut race = race();
+        race.apply_race_control(&flag_for(4, Flag::Blue, "2025-11-09T17:00:00.000Z"))
+            .unwrap();
+        assert_eq!(race.driver_flag(4).map(|f| f.flag), Some(Flag::Blue));
+        assert_eq!(race.driver_flag(44), None, "only that car");
+        // Resent on a reconnect: still one.
+        race.apply_race_control(&flag_for(4, Flag::Blue, "2025-11-09T17:00:00.000Z"))
+            .unwrap();
+        assert_eq!(race.race_control.len(), 1);
+        // 20 s later on F1's clock: gone.
+        race.apply_timing(&RaceState {
+            recorded_at: "2025-11-09T17:00:20.000Z".into(),
+            ..update(44)
+        })
+        .unwrap();
+        assert_eq!(race.driver_flag(4), None);
+        // A black flag stays.
+        race.apply_race_control(&flag_for(44, Flag::Black, "2025-11-09T17:00:21.000Z"))
+            .unwrap();
+        race.apply_timing(&RaceState {
+            recorded_at: "2025-11-09T18:00:00.000Z".into(),
+            ..update(4)
+        })
+        .unwrap();
+        assert_eq!(race.driver_flag(44).map(|f| f.flag), Some(Flag::Black));
+    }
+
+    #[test]
+    fn chequered_and_weather_belong_to_the_session() {
+        let mut race = race();
+        race.apply_race_control(&RaceControl {
+            scope: FlagScope::Track,
+            driver_number: None,
+            ..flag_for(0, Flag::Chequered, "2025-11-09T18:35:00.000Z")
+        })
+        .unwrap();
+        race.apply_weather(&Weather {
+            recorded_at: "2025-11-09T18:35:00.000Z".into(),
+            air_temp_c: Some(25.0),
+            track_temp_c: Some(40.0),
+            humidity_pct: None,
+            pressure_hpa: None,
+            rainfall: Some(false),
+            wind_speed_ms: None,
+            wind_direction_deg: None,
+        })
+        .unwrap();
+        assert!(race.chequered());
+        assert!(race.weather.is_some());
+        race.apply_session(2, &start(Some(71)));
+        assert!(!race.chequered());
+        assert!(race.weather.is_none());
     }
 }

@@ -51,6 +51,8 @@ MESSAGE_TYPES = (
     "timing_update",
     "track_status",
     "car_positions",
+    "race_control",
+    "weather",
     "heartbeat",
 )
 DEFAULT_SOURCE = "f1_livetiming"
@@ -591,6 +593,102 @@ def shape_track_status(state: FeedState, recorded_at: str | datetime) -> dict:
     if status is None:
         raise ShapeError(f"unknown TrackStatus code {code!r}")
     return {"recorded_at": format_utc(recorded_at), "status": status}
+
+
+# F1's race-control Flag values and their contract spelling. Seen in the
+# 2025-2026 captures: CLEAR, YELLOW, DOUBLE YELLOW, GREEN, RED, CHEQUERED,
+# BLUE, BLACK AND WHITE; BLACK and BLACK AND ORANGE are F1's other flags.
+_FLAGS = {
+    "GREEN": "green",
+    "YELLOW": "yellow",
+    "DOUBLE YELLOW": "double_yellow",
+    "CLEAR": "clear",
+    "RED": "red",
+    "CHEQUERED": "chequered",
+    "BLUE": "blue",
+    "BLACK AND WHITE": "black_and_white",
+    "BLACK": "black",
+    "BLACK AND ORANGE": "black_and_orange",
+}
+_FLAG_SCOPES = {"Track": "track", "Sector": "sector", "Driver": "driver"}
+
+
+def race_control_messages(payload: Any) -> list[dict]:
+    """The messages in a RaceControlMessages frame or snapshot, oldest
+    first. The snapshot sends a list, later frames {"12": {...}}."""
+    if not isinstance(payload, dict):
+        return []
+    messages = payload.get("Messages")
+    if isinstance(messages, list):
+        return [m for m in messages if isinstance(m, dict)]
+    if isinstance(messages, dict):
+        keyed = [
+            (int(k), v)
+            for k, v in messages.items()
+            if k.isdigit() and isinstance(v, dict)
+        ]
+        return [v for _, v in sorted(keyed, key=lambda kv: kv[0])]
+    return []
+
+
+def shape_race_control(message: dict) -> dict | None:
+    """A contract ``race_control`` payload for a Flag message; None for
+    anything else race control says (penalties, track limits, ...).
+    Raises ShapeError for a Flag message that can't be shaped."""
+    if message.get("Category") != "Flag":
+        return None
+    flag = _FLAGS.get(str(message.get("Flag", "")).upper())
+    scope = _FLAG_SCOPES.get(message.get("Scope"))
+    if flag is None or scope is None:
+        raise ShapeError(
+            f"unknown flag {message.get('Flag')!r} / scope {message.get('Scope')!r}"
+        )
+    try:
+        recorded_at = format_utc(message.get("Utc"))
+    except (TypeError, ValueError) as e:
+        raise ShapeError(f"race control time {message.get('Utc')!r}: {e}") from e
+    driver = _int_in(message.get("RacingNumber"), 0, 199) if scope == "driver" else None
+    if scope == "driver" and driver is None:
+        raise ShapeError(f"driver flag without a car number: {message!r}")
+    return {
+        "recorded_at": recorded_at,
+        "flag": flag,
+        "scope": scope,
+        "sector": _int_in(message.get("Sector"), 1, 40) if scope == "sector" else None,
+        "driver_number": driver,
+        "lap": _int_in(message.get("Lap"), 0),
+        "message": str(message.get("Message", ""))[:500],
+    }
+
+
+def _reading(value: Any, low: float, high: float) -> float | None:
+    """A weather number F1 sends as text ("11.6"), or None if unusable."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    return x if low <= x <= high else None
+
+
+def shape_weather(state: FeedState, recorded_at: str | datetime) -> dict:
+    """A contract ``weather`` payload from the merged WeatherData."""
+    w = state.topic("WeatherData")
+    if not w:
+        raise ShapeError("no WeatherData yet")
+    rain = w.get("Rainfall")
+    direction = _reading(w.get("WindDirection"), 0, 360)
+    return {
+        "recorded_at": format_utc(recorded_at),
+        "air_temp_c": _reading(w.get("AirTemp"), -50, 70),
+        "track_temp_c": _reading(w.get("TrackTemp"), -50, 90),
+        "humidity_pct": _reading(w.get("Humidity"), 0, 100),
+        "pressure_hpa": _reading(w.get("Pressure"), 500, 1100),
+        "rainfall": None
+        if rain is None
+        else str(rain) not in ("0", "False", "false", ""),
+        "wind_speed_ms": _reading(w.get("WindSpeed"), 0, 100),
+        "wind_direction_deg": None if direction is None else round(direction),
+    }
 
 
 def decode_z(payload: str) -> Any:

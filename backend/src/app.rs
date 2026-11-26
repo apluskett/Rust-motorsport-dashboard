@@ -43,6 +43,36 @@ pub struct AppState {
     pub shaper_url: String,
     /// The live runner's settings, which replays start from.
     pub replay_settings: RunnerSettings,
+    /// Cars each `/ws` client says its viewers are watching (the frontend
+    /// sends `{"type": "watch", "drivers": [...]}`), by connection.
+    pub watched: Watched,
+}
+
+/// Who is watching which cars, so the runner compares strategies for them.
+#[derive(Clone, Default)]
+pub struct Watched(Arc<std::sync::Mutex<std::collections::BTreeMap<u64, Vec<u32>>>>);
+
+impl Watched {
+    pub fn set(&self, connection: u64, drivers: Vec<u32>) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if drivers.is_empty() {
+            all.remove(&connection);
+        } else {
+            all.insert(connection, drivers);
+        }
+    }
+
+    /// Every watched car, each once, in the order first asked for.
+    pub fn drivers(&self) -> Vec<u32> {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for &n in all.values().flatten() {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
 }
 
 impl AppState {
@@ -62,6 +92,7 @@ impl AppState {
             shaper_url: std::env::var("SHAPER_URL")
                 .unwrap_or_else(|_| "http://localhost:8765/shape".to_string()),
             replay_settings: RunnerSettings::from_env(),
+            watched: Watched::default(),
         };
         (state, sim_rx)
     }

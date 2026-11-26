@@ -28,6 +28,13 @@ use crate::replays::ReplayError;
 pub const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
+struct WatchMessage {
+    #[serde(rename = "type")]
+    kind: String,
+    drivers: Vec<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct StartQuery {
     #[serde(default)]
     speed: Option<u32>,
@@ -78,7 +85,7 @@ pub async fn ws_handler(
 
 async fn serve(
     mut socket: WebSocket,
-    (latest, mut records, _viewer): (
+    (latest, mut records, viewer): (
         Option<std::sync::Arc<str>>,
         tokio::sync::broadcast::Receiver<std::sync::Arc<str>>,
         crate::replays::Viewer,
@@ -105,6 +112,14 @@ async fn serve(
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(Message::Text(text))) => {
+                    // The viewer's chosen car, as on /ws.
+                    if let Ok(watch) = serde_json::from_str::<WatchMessage>(&text)
+                        && watch.kind == "watch"
+                    {
+                        viewer.watch(watch.drivers);
+                    }
+                }
                 Some(Ok(_)) => {}
             },
         }

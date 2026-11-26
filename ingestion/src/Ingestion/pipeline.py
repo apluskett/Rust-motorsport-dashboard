@@ -17,10 +17,13 @@ from shaping import (
     FeedState,
     LapEvent,
     ShapeError,
+    race_control_messages,
     shape_car_positions,
+    shape_race_control,
     shape_session_start,
     shape_timing_update,
     shape_track_status,
+    shape_weather,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +38,8 @@ class Sink(Protocol):
     def submit_timing(self, payload: dict) -> None: ...
     def submit_track_status(self, payload: dict) -> None: ...
     def submit_positions(self, payload: dict) -> None: ...
+    def submit_race_control(self, payload: dict) -> None: ...
+    def set_weather(self, payload: dict) -> None: ...
 
 
 class Pipeline:
@@ -46,6 +51,7 @@ class Pipeline:
         self._session_key: tuple | None = None
         self._session_error: str | None = None
         self._track_status: str | None = None
+        self._weather: dict | None = None
 
     def snapshot(self, snapshot: dict) -> None:
         """The Subscribe snapshot: full state for every topic."""
@@ -53,6 +59,9 @@ class Pipeline:
         self._update_session()
         if "TrackStatus" in snapshot:
             self._update_track_status(None)
+        if "WeatherData" in snapshot:
+            self._update_weather(None)
+        self._send_race_control(snapshot.get("RaceControlMessages"))
         self._emit(changed, None)
 
     def frame(self, topic: str, payload: Any, timestamp: str | None = None) -> None:
@@ -71,10 +80,15 @@ class Pipeline:
                 f"{self.state.session_key()}); cleared timing state"
             )
             self._track_status = None
+            self._weather = None
         if topic in _SESSION_TOPICS:
             self._update_session()
         elif topic == "TrackStatus":
             self._update_track_status(timestamp)
+        elif topic == "WeatherData":
+            self._update_weather(timestamp)
+        elif topic == "RaceControlMessages":
+            self._send_race_control(payload)
         self._emit(changed, timestamp)
 
     def _update_session(self) -> None:
@@ -119,6 +133,38 @@ class Pipeline:
         logger.info(f"Track status: {payload['status']} at {payload['recorded_at']}")
         self.stats["track_status"] += 1
         self.sink.submit_track_status(payload)
+
+    def _update_weather(self, timestamp: str | None) -> None:
+        """Send a weather reading when it changes (WeatherData resends the
+        same values every minute)."""
+        if self._session_key is None:
+            return
+        try:
+            payload = shape_weather(self.state, timestamp or datetime.now(UTC))
+        except ShapeError as e:
+            logger.debug(f"[DROPPED] weather: {e}")
+            return
+        reading = {k: v for k, v in payload.items() if k != "recorded_at"}
+        if reading == self._weather:
+            return
+        self._weather = reading
+        self.stats["weather"] += 1
+        self.sink.set_weather(payload)
+
+    def _send_race_control(self, payload: Any) -> None:
+        """Race control's flag messages (others aren't sent yet)."""
+        if self._session_key is None:
+            return
+        for message in race_control_messages(payload):
+            try:
+                shaped = shape_race_control(message)
+            except ShapeError as e:
+                self.stats["shape_errors"] += 1
+                logger.warning(f"[DROPPED] race control: {e}")
+                continue
+            if shaped is not None:
+                self.stats["race_control"] += 1
+                self.sink.submit_race_control(shaped)
 
     def _send_positions(self, payload: Any) -> None:
         """Car X/Y for the track map. Only once the session has started:

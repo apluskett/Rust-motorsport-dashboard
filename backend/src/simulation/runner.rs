@@ -36,7 +36,7 @@ use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use super::tyre_fit::{self, FitLap, TyreFit};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
-use crate::race_state::state::{FlagState, SessionStatus};
+use crate::race_state::state::{FlagState, RaceControl, SessionStatus, Weather};
 use crate::strategy::{self, StrategyOption};
 
 /// Fixed tyre numbers for every track.
@@ -44,6 +44,10 @@ const MODEL_PRIORS: &str = "tyre-model-v1";
 /// Tyre wear, compound gaps, dirty air and overtaking fitted to the race
 /// (`tyre_fit.rs`).
 const MODEL_FITTED: &str = "tyre-model-v2-fit";
+/// Cars the strategy comparison runs for in one run: FOCUS_DRIVER plus the
+/// cars dashboard viewers are watching, first come first served. Each is
+/// four more simulations (about 100 ms at 10 000 iterations).
+pub const MAX_STRATEGY_CARS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct RunnerSettings {
@@ -184,6 +188,23 @@ pub struct PredictionRecord {
     /// when there is no focus driver, or when the comparison failed.
     #[serde(default)]
     pub strategy: Vec<StrategyOption>,
+    /// The same, for every car someone is watching (focus driver included),
+    /// by car number.
+    #[serde(default)]
+    pub strategies: std::collections::BTreeMap<u32, Vec<StrategyOption>>,
+    /// Newest weather at the track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather: Option<Weather>,
+    /// The flag race control is showing each car now (blue, black and
+    /// white, ...), only for cars that have one.
+    #[serde(default)]
+    pub driver_flags: Vec<RaceControl>,
+    /// The chequered flag is out.
+    #[serde(default)]
+    pub chequered: bool,
+    /// A race before lights out: gaps and odds mean nothing yet.
+    #[serde(default)]
+    pub before_start: bool,
     /// The tyre numbers this run used, and what they're based on. `None`
     /// with TYRE_FIT off.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +233,12 @@ pub struct RunInputs {
     pub board: Vec<BoardRow>,
     /// Every car's completed laps, for the tyre fit.
     pub laps: Vec<FitLap>,
+    pub weather: Option<Weather>,
+    pub driver_flags: Vec<RaceControl>,
+    pub chequered: bool,
+    /// Cars dashboard viewers are watching, for the strategy comparison
+    /// (set by the caller; empty from `from_live`).
+    pub watched: Vec<u32>,
 }
 
 impl RunInputs {
@@ -310,6 +337,14 @@ impl RunInputs {
             drivers,
             board,
             laps,
+            weather: live.weather.clone(),
+            driver_flags: live
+                .drivers
+                .keys()
+                .filter_map(|&n| live.driver_flag(n).cloned())
+                .collect(),
+            chequered: live.chequered(),
+            watched: Vec::new(),
         }
     }
 }
@@ -470,6 +505,11 @@ pub fn board_record(
         predictions: ran.map_or_else(Vec::new, |r| r.predictions.clone()),
         focus,
         strategy: ran.map_or_else(Vec::new, |r| r.strategy.clone()),
+        strategies: ran.map_or_else(Default::default, |r| r.strategies.clone()),
+        weather: inputs.weather,
+        driver_flags: inputs.driver_flags,
+        chequered: inputs.chequered,
+        before_start: held == Some(Hold::BeforeStart),
         tyre_fit: ran.and_then(|r| r.tyre_fit.clone()),
         frozen,
     }
@@ -517,23 +557,33 @@ pub fn run_once(
     // Same grid, same config, our car's strategy varied. Costs one more
     // simulation per candidate, which at ~25ms a run is well inside the
     // delivery budget.
-    let strategy = match settings.focus_driver {
-        Some(driver) => {
+    let mut cars: Vec<u32> = settings.focus_driver.into_iter().collect();
+    for &n in &inputs.watched {
+        if !cars.contains(&n) && cars.len() < MAX_STRATEGY_CARS {
+            cars.push(n);
+        }
+    }
+    let strategies: std::collections::BTreeMap<u32, Vec<StrategyOption>> = cars
+        .iter()
+        .filter(|&&n| plan.grid.iter().any(|d| d.driver_number == n))
+        .map(|&driver| {
             let stops_made = inputs
                 .drivers
                 .iter()
                 .find(|d| d.driver_number == driver)
                 .map_or(0, |d| d.pit_stops);
-            match strategy::compare(&plan.grid, &config, driver, stops_made) {
-                Ok(options) => options,
-                Err(error) => {
-                    eprintln!("Strategy comparison skipped: {error}");
+            let options = strategy::compare(&plan.grid, &config, driver, stops_made)
+                .unwrap_or_else(|error| {
+                    eprintln!("Strategy comparison for #{driver} skipped: {error}");
                     Vec::new()
-                }
-            }
-        }
-        None => Vec::new(),
-    };
+                });
+            (driver, options)
+        })
+        .collect();
+    let strategy = settings
+        .focus_driver
+        .and_then(|n| strategies.get(&n).cloned())
+        .unwrap_or_default();
 
     Ok(PredictionRecord {
         kind: "prediction",
@@ -560,6 +610,11 @@ pub fn run_once(
         predictions: result.drivers,
         focus,
         strategy,
+        strategies,
+        weather: inputs.weather,
+        driver_flags: inputs.driver_flags,
+        chequered: inputs.chequered,
+        before_start: false,
         tyre_fit: fit,
         frozen: None,
     })
@@ -613,7 +668,8 @@ async fn simulation_loop(
 
     while trigger.changed().await.is_ok() {
         let _ = trigger.borrow_and_update();
-        let inputs = RunInputs::from_live(&*state.live.read().await);
+        let mut inputs = RunInputs::from_live(&*state.live.read().await);
+        inputs.watched = state.watched.drivers();
 
         match hold(&inputs) {
             // The board loop says why; drop any run from before the start.
@@ -1070,5 +1126,55 @@ mod tests {
         assert!(live.lights_out);
         live.apply_session(8, &start(SessionStatus::Inactive));
         assert!(!live.lights_out);
+    }
+
+    #[test]
+    fn strategies_are_compared_for_watched_cars_too() {
+        let mut inputs = RunInputs::from_live(&live_race());
+        inputs.watched = vec![81, 4, 999];
+        let record = run_once(inputs, &settings(Some(44))).unwrap();
+        // Focus driver first, then watched cars in the grid; 999 isn't.
+        assert_eq!(
+            record.strategies.keys().copied().collect::<Vec<_>>(),
+            vec![4, 44, 81]
+        );
+        assert!(record.strategies.values().all(|o| !o.is_empty()));
+        assert_eq!(record.strategy.len(), record.strategies[&44].len());
+    }
+
+    #[test]
+    fn a_board_carries_the_flags_and_weather() {
+        use crate::race_state::state::{Flag, FlagScope};
+        let mut live = live_race();
+        live.apply_race_control(&RaceControl {
+            recorded_at: "2025-11-09T17:30:00.000Z".into(),
+            flag: Flag::Blue,
+            scope: FlagScope::Driver,
+            sector: None,
+            driver_number: Some(81),
+            lap: Some(30),
+            message: "WAVED BLUE FLAG FOR CAR 81".into(),
+        })
+        .unwrap();
+        live.apply_weather(&Weather {
+            recorded_at: "2025-11-09T17:30:00.000Z".into(),
+            air_temp_c: Some(24.0),
+            track_temp_c: Some(41.5),
+            humidity_pct: Some(60.0),
+            pressure_hpa: Some(930.0),
+            rainfall: Some(false),
+            wind_speed_ms: Some(2.0),
+            wind_direction_deg: Some(180),
+        })
+        .unwrap();
+        let board = board_record(
+            RunInputs::from_live(&live),
+            &settings(None),
+            &LatestRun::Waiting,
+        );
+        assert_eq!(board.driver_flags.len(), 1);
+        assert_eq!(board.driver_flags[0].driver_number, Some(81));
+        assert_eq!(board.weather.unwrap().track_temp_c, Some(41.5));
+        assert!(!board.chequered);
     }
 }

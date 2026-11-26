@@ -307,6 +307,8 @@ class RecordingSink:
         self.sessions = []
         self.updates = []
         self.track = []
+        self.race_control = []
+        self.weather = []
 
     def set_session(self, payload):
         self.sessions.append(payload)
@@ -316,6 +318,12 @@ class RecordingSink:
 
     def submit_track_status(self, payload):
         self.track.append(payload)
+
+    def submit_race_control(self, payload):
+        self.race_control.append(payload)
+
+    def set_weather(self, payload):
+        self.weather.append(payload)
 
 
 def test_pipeline_sends_session_once_and_updates_per_change():
@@ -591,6 +599,8 @@ def test_replay_calls_backpressure_after_every_frame():
         def submit_timing(self, p): ...
         def submit_track_status(self, p): ...
         def submit_positions(self, p): ...
+        def submit_race_control(self, p): ...
+        def set_weather(self, p): ...
 
     lines = [
         {
@@ -603,3 +613,128 @@ def test_replay_calls_backpressure_after_every_frame():
         lines, Pipeline(Sink()), speed=0, backpressure=lambda: calls.append(1)
     )
     assert fed == 3 and len(calls) == 3
+
+
+# --- Race control and weather -------------------------------------------------
+
+BLUE = {
+    "Utc": "2025-11-09T17:50:24",
+    "Lap": 35,
+    "Category": "Flag",
+    "Flag": "BLUE",
+    "Scope": "Driver",
+    "RacingNumber": "44",
+    "Message": "WAVED BLUE FLAG FOR CAR 44 (HAM) TIMED AT 14:50:23",
+}
+
+
+def test_pipeline_sends_flags_and_weather_changes():
+    sink = RecordingSink()
+    p = Pipeline(sink)
+    p.snapshot(session_snapshot())
+    p.frame("RaceControlMessages", {"Messages": {"3": BLUE}})
+    p.frame(
+        "RaceControlMessages",
+        {
+            "Messages": {
+                "4": {"Utc": "2025-11-09T17:51:00", "Category": "Other", "Message": "x"}
+            }
+        },
+    )
+    assert [m["flag"] for m in sink.race_control] == ["blue"]
+    assert sink.race_control[0]["driver_number"] == 44
+    for m in sink.race_control:
+        assert not list(
+            VALIDATOR.iter_errors(
+                {
+                    "v": 1,
+                    "type": "race_control",
+                    "seq": 1,
+                    "sent_at": "2025-11-09T17:50:24.000Z",
+                    "payload": m,
+                }
+            )
+        )
+
+    reading = {
+        "AirTemp": "11.6",
+        "TrackTemp": "13.1",
+        "Humidity": "37.9",
+        "Pressure": "945.0",
+        "Rainfall": "0",
+        "WindDirection": "204",
+        "WindSpeed": "1.4",
+    }
+    p.frame("WeatherData", reading, "2025-11-09T17:51:00.000Z")
+    p.frame("WeatherData", reading, "2025-11-09T17:52:00.000Z")  # same: not resent
+    assert len(sink.weather) == 1
+    w = sink.weather[0]
+    assert (
+        w["air_temp_c"],
+        w["track_temp_c"],
+        w["rainfall"],
+        w["wind_direction_deg"],
+    ) == (11.6, 13.1, False, 204)
+    assert not list(
+        VALIDATOR.iter_errors(
+            {
+                "v": 1,
+                "type": "weather",
+                "seq": 1,
+                "sent_at": "2025-11-09T17:51:00.000Z",
+                "payload": w,
+            }
+        )
+    )
+    p.frame("WeatherData", {"TrackTemp": "14.0", "Rainfall": "1"})
+    assert len(sink.weather) == 2 and sink.weather[1]["rainfall"] is True
+
+
+def test_link_resends_flags_and_weather_on_every_connection():
+    link = make_link([FakeSocket, FakeSocket])
+    link.set_session(SESSION)
+    link.submit_race_control(
+        {
+            "recorded_at": "2025-11-09T17:50:24.000Z",
+            "flag": "blue",
+            "scope": "driver",
+            "sector": None,
+            "driver_number": 1,
+            "lap": 35,
+            "message": "BLUE",
+        }
+    )
+    link.set_weather(
+        {
+            "recorded_at": "2025-11-09T17:50:24.000Z",
+            "air_temp_c": 20.0,
+            "track_temp_c": 30.0,
+            "humidity_pct": 50.0,
+            "pressure_hpa": 1000.0,
+            "rainfall": False,
+            "wind_speed_ms": 1.0,
+            "wind_direction_deg": 90,
+        }
+    )
+    sockets = []
+
+    def first(link_):
+        sock = FakeSocket(link_, fail_after=3)  # session, flag, weather, then drop
+        sockets.append(sock)
+        return sock
+
+    def second(link_):
+        sock = FakeSocket(
+            link_, script=lambda s: s.link._stop.set() if len(s.sent) >= 3 else None
+        )
+        sockets.append(sock)
+        return sock
+
+    link._connect = lambda url, **_: (first if not sockets else second)(link)
+    link.run(max_connections=2)
+    for sock in sockets:
+        assert [m["type"] for m in sock.sent][:3] == [
+            "session_start",
+            "race_control",
+            "weather",
+        ]
