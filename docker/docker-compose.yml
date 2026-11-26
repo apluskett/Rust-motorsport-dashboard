@@ -70,9 +70,14 @@ services:
       # Historic mode: raw F1 captures uploaded from the dashboard are
       # shaped by ingestion (backend/src/replays.rs).
       SHAPER_URL: http://ingestion:8765/shape
+      # Snapshot captures (backend/src/datalake.rs): files, apart from db.
+      DATA_LAKE_DIR: /lake
     volumes:
       # predictions.jsonl lands here.
       - backenddata:/data
+      # The snapshot data lake. Its own volume, so it outlives a database
+      # wipe and can be mounted read-only by anything that exports it.
+      - datalake:/lake
     ports:
       - "${BACKEND_PORT:-3000}:3000"
     healthcheck:
@@ -140,6 +145,7 @@ services:
         max-file: "3"
 
 volumes:
+  datalake:
   pgdata:
   fastf1cache:
   captures:

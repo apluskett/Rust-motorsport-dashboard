@@ -60,7 +60,7 @@ RUN apt-get update \
 # that cannot write outside its own process is one less thing to worry
 # about during a race weekend.
 RUN useradd --system --create-home --shell /usr/sbin/nologin msd \
-    && mkdir -p /data && chown msd:msd /data
+    && mkdir -p /data /lake && chown msd:msd /data /lake
 
 COPY --from=builder /build/target/release/backend /usr/local/bin/backend
 

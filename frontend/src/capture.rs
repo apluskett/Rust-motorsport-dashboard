@@ -98,7 +98,9 @@ fn http_base(ws_url: &str) -> String {
 /// The backend's 201 reply (backend/src/api/snapshots.rs).
 #[derive(Debug, Deserialize)]
 struct Saved {
-    id: i64,
+    /// `None` when the backend filed the capture in its data lake but
+    /// couldn't index it in the database (it was down).
+    id: Option<i64>,
     seconds: u64,
     /// Laps the leader had completed.
     lap: i16,
@@ -122,9 +124,12 @@ impl Saved {
 
     fn summary(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let saved = match self.id {
+            Some(id) => format!("Saved snapshot #{id}"),
+            None => "Saved snapshot (database down: filed, not indexed yet)".to_owned(),
+        };
         format!(
-            "Saved snapshot #{}: last {} s at lap {} ({} timing update{}, {} prediction{})",
-            self.id,
+            "{saved}: last {} s at lap {} ({} timing update{}, {} prediction{})",
             self.seconds,
             self.shown_lap(),
             self.timing_updates,
@@ -191,6 +196,16 @@ mod tests {
             saved.summary(),
             "Saved snapshot #7: last 15 s at lap 34 (20 timing updates, 1 prediction)"
         );
+    }
+
+    #[test]
+    fn an_unindexed_capture_still_says_it_was_saved() {
+        let saved: Saved = serde_json::from_str(
+            r#"{"id": null, "indexed": false, "seconds": 15, "lap": 3,
+                "timing_updates": 2, "predictions": 1}"#,
+        )
+        .unwrap();
+        assert!(saved.summary().starts_with("Saved snapshot (database down"));
     }
 
     #[test]

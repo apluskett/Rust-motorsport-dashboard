@@ -164,12 +164,12 @@ repo talks to it directly.
 |---|---|
 | `sessions` | One row per FP/Quali/Race. Everything else hangs off this. |
 | `drivers` | Per session — car numbers and teams change between events. |
-| `timing_records` | High-volume ingest table. Sector times, positions, tyres. |
-| `state_snapshots` | What `db_writer/` persists from race state. JSONB. |
+| `timing_records` | Planned high-volume ingest table. **Not written yet**: timing updates go to `state_snapshots`. |
+| `state_snapshots` | Every validated timing update, whole, as JSONB (`trigger_reason = 'periodic'`). |
 | `prediction_runs` | One row per Monte Carlo execution, with `duration_ms`. |
 | `position_predictions` | Probability per driver per finishing position. |
 | `strategy_options` | Evaluated strategies — feeds the `#strategy` panel. |
-| `captures` | Capture-button output (trailing window, server-side). |
+| `captures` | The index of snapshot captures: where each file is in the data lake, and a summary. The captures themselves are files (see "Snapshot data lake"). |
 | `ingest_events` | Connect / disconnect / malformed. The uptime evidence trail. |
 
 Three choices worth knowing about before you add to this:
@@ -205,6 +205,34 @@ goes in `migrations/` alongside the rest; a separate container needs
 its own migration path and a fifth service in
 `docker/docker-compose.yml`. Nobody should write auth code until this
 is settled.
+
+---
+
+## Snapshot data lake
+
+The dashboard's capture buttons save the last N seconds of race data and
+predictions. Those captures are **files**, not database rows:
+
+```
+backend POST /snapshots ──> $DATA_LAKE_DIR/season=2026/event=las-vegas-grand-prix/session=r/
+                              2026-11-22T04-41-07.123Z_lap-34_15s.json   (created once, never rewritten)
+                        └─> captures row: lake_path + summary            (best effort)
+```
+
+- **Isolated from the race database.** The lake is its own volume
+  (`datalake`); a capture is written there first and indexed second, so
+  it still saves when Postgres is down (the reply says it isn't indexed),
+  and exporting captures never reads the database the live race writes.
+- **Immutable.** Files are created with `create_new`, written to a
+  temporary name and renamed into place, and never opened for writing
+  again. Two captures in the same millisecond get `-2`, not an overwrite.
+- **Partitioned** by season, event and session, the layout lake query
+  engines expect.
+- **Export**: `GET /snapshots` lists every capture, newest first;
+  `GET /snapshots/file?path=...` returns one (only paths inside the lake).
+
+Captures made before migration `0002` are `state_snapshots` rows with
+`trigger_reason = 'capture'` and stay there.
 
 ---
 

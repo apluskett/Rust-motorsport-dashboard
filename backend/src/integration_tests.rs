@@ -30,7 +30,13 @@ const WAIT: Duration = Duration::from_secs(10);
 /// The app on 127.0.0.1:<random>, with its simulation runner; returns the
 /// address.
 async fn serve(pool: PgPool) -> String {
-    let (state, sim_rx) = AppState::new(pool);
+    let (mut state, sim_rx) = AppState::new(pool);
+    // A lake of its own per test (they run in parallel).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state.datalake = crate::datalake::DataLake::new(
+        std::env::temp_dir().join(format!("msd-it-lake-{}-{n}", std::process::id())),
+    );
     tokio::spawn(runner::run(
         state.clone(),
         RunnerSettings {
@@ -239,7 +245,13 @@ async fn integration_browsers_get_predictions(pool: PgPool) {
                 panic!("browser socket closed");
             };
             let record: Value = serde_json::from_str(&text).unwrap();
-            if record["type"] == "prediction" {
+            // A run can start before every car has reported (it predicts
+            // with what has arrived); wait for one with the whole field.
+            if record["type"] == "prediction"
+                && record["predictions"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == 3)
+            {
                 return record;
             }
         }
@@ -247,7 +259,6 @@ async fn integration_browsers_get_predictions(pool: PgPool) {
     .await
     .expect("a prediction within 20 s");
     let predictions = prediction["predictions"].as_array().unwrap();
-    assert_eq!(predictions.len(), 3);
     for p in predictions {
         let total: f64 = p["position_probs"]
             .as_array()
@@ -290,13 +301,82 @@ async fn integration_snapshots(pool: PgPool) {
     assert_eq!(saved["timing_updates"], 4);
     assert_eq!(saved["total_laps"], 20);
 
-    // A capture is a state_snapshots row flagged 'capture' (db_writer::write_capture).
-    let captures: i64 =
+    assert_eq!(saved["indexed"], true);
+    let path = saved["lake_path"].as_str().unwrap().to_owned();
+    assert!(
+        path.starts_with("season=2026/event=integration-gp/session=r/"),
+        "{path}"
+    );
+
+    // Indexed in captures; the document itself is only in the lake, not
+    // in the race tables.
+    let (indexed, lap): (String, i16) =
+        sqlx::query_as("SELECT lake_path, lap_number FROM captures")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((indexed.as_str(), lap), (path.as_str(), 2));
+    let in_race_tables: i64 =
         sqlx::query_scalar("SELECT count(*) FROM state_snapshots WHERE trigger_reason = 'capture'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(captures, 1);
+    assert_eq!(in_race_tables, 0);
+
+    // Listed and downloadable from the lake.
+    let listed: Value = reqwest::get(format!("http://{addr}/snapshots"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        listed["captures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == path.as_str())
+    );
+    let file: Value = reqwest::get(format!("http://{addr}/snapshots/file?path={path}"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (file["kind"].as_str(), file["window_s"].as_u64()),
+        (Some("capture"), Some(15))
+    );
+    for bad in ["../secret.json", "/etc/passwd", "season=2026/.hidden.json"] {
+        let reply = reqwest::get(format!("http://{addr}/snapshots/file?path={bad}"))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 400, "{bad}");
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+#[ignore = "needs Postgres (DATABASE_URL); see the module docs"]
+async fn integration_a_capture_survives_the_database_going_away(pool: PgPool) {
+    let addr = serve(pool.clone()).await;
+    let mut ws = socket(&addr, "/ingest").await;
+    race(&mut ws, &[4, 44], 2).await;
+
+    // Postgres gone (closed pool): the capture still saves, unindexed.
+    pool.close().await;
+    let reply = reqwest::Client::new()
+        .post(format!("http://{addr}/snapshots"))
+        .json(&json!({ "seconds": 15 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 201);
+    let saved: Value = reply.json().await.unwrap();
+    assert_eq!(
+        (saved["indexed"].as_bool(), saved["id"].is_null()),
+        (Some(false), true)
+    );
+    assert!(saved["lake_path"].as_str().unwrap().ends_with(".json"));
 }
 
 #[sqlx::test(migrations = "../migrations")]

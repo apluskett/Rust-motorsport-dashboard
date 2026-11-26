@@ -2,6 +2,7 @@
 
 mod api;
 mod app;
+mod datalake;
 mod db_writer;
 #[cfg(test)]
 mod integration_tests;
@@ -545,7 +546,11 @@ fn app(state: AppState) -> Router {
         .route("/health", get(health_handler))
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
-        .route("/snapshots", post(api::snapshots::capture_handler))
+        .route(
+            "/snapshots",
+            post(api::snapshots::capture_handler).get(api::snapshots::list_handler),
+        )
+        .route("/snapshots/file", get(api::snapshots::file_handler))
         .route(
             "/replays",
             post(api::replays::start_handler)
