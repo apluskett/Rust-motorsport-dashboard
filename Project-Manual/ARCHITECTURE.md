@@ -230,10 +230,9 @@ identically in dev and on the deployment host.
 Canonical does publish an Ubuntu-built Postgres
 (`docker.io/ubuntu/postgres:16-24.04_edge`), but it is not a drop-in:
 its entrypoint is Pebble, not the standard Postgres entrypoint, and it
-does not document `/docker-entrypoint-initdb.d` — the mechanism
-currently applying our schema. Switching to it today would most likely
-produce an empty database with no error. Revisit when migrations move
-to `sqlx migrate run` and the entrypoint stops mattering.
+does not document `/docker-entrypoint-initdb.d`. That no longer
+matters for the schema, since the backend applies migrations itself
+(below), so switching is now an image choice only.
 
 ---
 
@@ -243,7 +242,7 @@ From the repo root:
 
 ```bash
 cp docker/.env.example docker/.env
-docker compose -f docker/docker-compose.yml up -d db
+docker compose -f docker/docker-compose.yml up -d db backend
 docker compose -f docker/docker-compose.yml exec -T db \
   psql -U msd -d motorsport < scripts/verify_schema.sql
 ```
@@ -258,11 +257,11 @@ lives at `docker/.env`, not the repo root. A `.env` at the root is
 ignored and the file's built-in defaults are used instead — which fails
 silently and looks like it worked.
 
-The schema applies only against an empty volume. After a schema change
-you currently need
-`docker compose -f docker/docker-compose.yml down -v`, which drops the
-data. Fine while there is nothing to lose; this is the reason to move
-to `sqlx migrate run` before Epoch 2.
+The backend applies `migrations/` when it starts (`sqlx::migrate!`,
+compiled into the binary), so the `db` container must be up and the
+backend started once before the tables exist. A new migration file
+reaches an existing database on the next backend start without wiping
+it. See "Database Migrations" in CONVENTIONS.md for the rules.
 
 Containers reach the database at hostname `db`. Anything run from your
 own machine — sqlx-cli, psql, a GUI client — uses `localhost`. That
@@ -277,7 +276,7 @@ sudo apt install postgresql-16
 sudo -u postgres createuser --superuser msd
 sudo -u postgres psql -c "ALTER USER msd PASSWORD 'msd_dev_password';"
 sudo -u postgres createdb -O msd motorsport
-psql -U msd -d motorsport -f migrations/0001_initial_schema.sql
+# start the backend once (it applies migrations/), then:
 psql -U msd -d motorsport -f scripts/verify_schema.sql
 ```
 

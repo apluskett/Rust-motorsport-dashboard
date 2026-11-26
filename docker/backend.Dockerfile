@@ -36,6 +36,10 @@ WORKDIR /build
 COPY backend/Cargo.toml backend/Cargo.lock ./
 COPY backend/.sqlx ./.sqlx
 COPY backend/src ./src
+COPY backend/build.rs ./build.rs
+# sqlx::migrate!("../migrations") embeds the schema at compile time,
+# relative to the crate (/build), so the files sit at /migrations here.
+COPY migrations /migrations
 
 RUN cargo build --release --locked
 

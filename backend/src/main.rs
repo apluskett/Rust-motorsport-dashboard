@@ -552,6 +552,20 @@ async fn main() {
 
     println!("Connected to PostgreSQL");
 
+    // Bring the schema up to date before anything reads or writes it. sqlx
+    // records each applied file in `_sqlx_migrations`, so an up-to-date
+    // database runs nothing and a new `000N_*.sql` runs just that file.
+    // A failed (or edited, already-applied) migration stops the backend
+    // here on purpose: the healthcheck then fails and nothing downstream
+    // starts on a half-migrated schema. The files are compiled into the
+    // binary (see build.rs), so the image needs no migrations folder.
+    sqlx::migrate!("../migrations")
+        .run(&pool)
+        .await
+        .expect("Failed to apply database migrations");
+
+    println!("Database schema up to date");
+
     let (state, sim_rx) = AppState::new(pool);
     // Subscribed before the runner starts, so no prediction is missed.
     tokio::spawn(snapshots::record_predictions(

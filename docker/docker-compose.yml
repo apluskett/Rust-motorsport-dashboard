@@ -38,9 +38,9 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # Runs once, on first init of an empty volume. Good enough for Epoch 1;
-      # sqlx migrate becomes the real path before anyone has data worth keeping.
-      - ../migrations:/docker-entrypoint-initdb.d:ro
+      # No migrations mount: the backend applies migrations/ at startup
+      # (sqlx, see backend/src/main.rs), so a new 000N_*.sql reaches an
+      # existing database without wiping it.
     healthcheck:
       # Other services wait on this rather than racing Postgres at startup.
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-msd} -d ${POSTGRES_DB:-motorsport}"]
