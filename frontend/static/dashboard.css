@@ -101,13 +101,60 @@ body {
 
 .top-bar {
   display: grid;
-  grid-template-columns: auto 1fr 1.6fr 1fr auto;
+  grid-template-columns: auto auto 1fr auto auto;
   align-items: center;
   gap: 24px;
   padding: 12px 16px;
   background: var(--panel);
   border-bottom: 2px solid var(--accent);
+  transition: background-color 0.3s, color 0.3s;
 }
+
+/* Driver menu (top left). */
+.focus-picker { display: flex; flex-direction: column; gap: 4px; }
+.focus-picker select {
+  min-width: 170px; padding: 5px 8px; font: inherit; font-weight: 700;
+  background: var(--button); color: var(--text);
+  border: 1px solid var(--panel-border); border-radius: 3px;
+}
+
+/* Weather: air and track first, then the rest. */
+.weather { display: flex; flex-wrap: wrap; gap: 4px 18px;
+  border-left: 1px solid var(--panel-border); padding-left: 16px; }
+.weather .value { font-size: 15px; font-weight: 600; margin-top: 2px; white-space: nowrap; }
+.weather .reading:nth-child(-n+2) .value { font-size: 18px; }
+
+/* The flag our car is seeing: the label in the bar, and the whole bar
+   in the flag's colour. Green shows nothing. */
+.flag-state { font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+  font-size: 13px; max-width: 34ch; text-align: right; }
+.flag-state[data-flag="green"] { display: none; }
+.top-bar:has(#flag-state[data-flag="red"]) { background: #d0021b; color: #fff; }
+.top-bar:has(#flag-state[data-flag="yellow"]),
+.top-bar:has(#flag-state[data-flag="safety-car"]),
+.top-bar:has(#flag-state[data-flag="vsc"]) { background: #f5c400; color: #111; }
+.top-bar:has(#flag-state[data-flag="blue"]) { background: #1565d8; color: #fff; }
+.top-bar:has(#flag-state[data-flag="black"]) { background: #000; color: #fff; }
+.top-bar:has(#flag-state[data-flag="black-white"]) {
+  background: linear-gradient(135deg, #111 50%, #f4f4f4 50%); color: #fff; }
+.top-bar:has(#flag-state[data-flag="black-white"]) .flag-state { color: #111; }
+.top-bar:has(#flag-state[data-flag="black-orange"]) {
+  background: radial-gradient(circle at 92% 50%, #ff7a00 0 26px, #000 27px); color: #fff; }
+.top-bar:has(#flag-state[data-flag="chequered"]) {
+  background: repeating-conic-gradient(#111 0 25%, #f4f4f4 0 50%) 0 0 / 22px 22px; }
+.top-bar:has(#flag-state[data-flag="chequered"]) .flag-state {
+  background: #111; color: #fff; padding: 4px 8px; border-radius: 3px; }
+/* On a coloured bar, labels and dividers follow the bar's text colour. */
+.top-bar:has(#flag-state:not([data-flag="green"])) .label,
+.top-bar:has(#flag-state:not([data-flag="green"])) .stat,
+.top-bar:has(#flag-state:not([data-flag="green"])) .weather { color: inherit; border-color: currentColor; }
+.top-bar:has(#flag-state[data-flag="chequered"]) .stat,
+.top-bar:has(#flag-state[data-flag="chequered"]) .weather,
+.top-bar:has(#flag-state[data-flag="chequered"]) .focus-picker {
+  background: var(--panel); color: var(--text); padding: 4px 8px; border-radius: 3px; }
+
+/* Lap count beside the circuit name on the track map. */
+.map-lap { font-weight: 700; color: var(--text); }
 
 .brand { display: flex; align-items: center; gap: 10px; }
 
@@ -204,7 +251,6 @@ body {
   vector-effect: non-scaling-stroke;  /* px width on any circuit */
 }
 .start-finish { fill: var(--text); }
-.corner { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
 #map-delay:not(:empty)::before { content: " · "; }
 .car circle { stroke: var(--panel); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .car text { fill: var(--text); font-weight: 600; }

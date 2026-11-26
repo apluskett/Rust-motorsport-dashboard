@@ -464,3 +464,16 @@ the format and the explanation requirement.
   updates; replays wait for the connection and apply backpressure instead of
   letting the link's queue drop the oldest
 - **PR:** TBD
+
+## Top bar: driver menu, weather, flag colours; per-viewer focus — frontend bridge.rs, header.rs, layout.rs, dashboard.css; backend app.rs (Watched), api/ws.rs, runner.rs; contracts race_control + weather; ingestion shaping.py, pipeline.py, backend_link.py
+- **Source:** Claude (Claude Code), at Alex's request. Flag and weather
+  fields checked against F1's RaceControlMessages and WeatherData in the
+  2025-2026 captures
+- **What it's for:** Each viewer picks their own car in the top-left menu;
+  the bridge renders every update around it and tells the backend which cars
+  are watched, so strategy is compared for them too (up to 4). The top bar
+  takes the colour of the flag that car is seeing (red, black, safety car,
+  VSC, black-and-orange, black-and-white, blue, yellow, chequered), and
+  shows air/track temperature and the rest of the weather. Lap moved beside
+  the circuit name; corner numbers and the tyre stat removed
+- **PR:** TBD

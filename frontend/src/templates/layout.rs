@@ -13,6 +13,14 @@ const STYLE: &str = include_str!("../../static/dashboard.css");
 
 // Sprint 6: Track WebSocket updates and catch up after reconnecting.
 const WS_RESUME_JS: &str = r#"
+// The car this viewer chose in the driver menu (SETTINGS_JS), or null.
+function chosenCar() {
+    try {
+        const n = Number(localStorage.getItem("focus"));
+        return Number.isInteger(n) && n > 0 ? n : null;
+    } catch (e) { return null; }
+}
+
 (function () {
     // Last dashboard update successfully received by this page.
     let lastSeq = 0;
@@ -46,7 +54,8 @@ const WS_RESUME_JS: &str = r#"
         event.detail.socketWrapper.send(
             JSON.stringify({
                 type: "resume",
-                last_seq: lastSeq
+                last_seq: lastSeq,
+                focus: chosenCar()
             })
         );
     });
@@ -84,7 +93,8 @@ const WS_RESUME_JS: &str = r#"
                 event.detail.socketWrapper.send(
                     JSON.stringify({
                         type: "resume",
-                        last_seq: lastSeq
+                        last_seq: lastSeq,
+                        focus: chosenCar()
                     })
                 );
             }
@@ -474,6 +484,56 @@ const SETTINGS_JS: &str = r#"
                     load.hidden = false;
                 }
             });
+        });
+
+        // --- Driver menu: this viewer's car. -----------------------------
+        // The options come from the hidden #focus-roster each update
+        // brings; the menu itself is never resent, so it stays open while
+        // updates arrive. The choice goes to the server on the page's
+        // socket, which then renders this page around that car.
+        const select = document.getElementById("focus-select");
+        let socket = null;
+        let shownRoster = "";
+        document.body.addEventListener("htmx:wsOpen", (e) => {
+            socket = e.detail.socketWrapper;
+            // The live socket sends the car with its resume message; a
+            // replay socket has no resume, so tell it here.
+            if (e.detail.elt?.getAttribute("ws-" + "connect") !== "/ws") {
+                socket.send(JSON.stringify({ type: "focus", driver: chosenCar() }));
+            }
+        });
+        function syncMenu() {
+            const roster = document.getElementById("focus-roster");
+            if (!roster || !select) return;
+            const json = roster.dataset.roster || "[]";
+            if (json !== shownRoster && document.activeElement !== select) {
+                shownRoster = json;
+                let cars = [];
+                try { cars = JSON.parse(json); } catch (e) {}
+                const keep = select.options[0];
+                select.replaceChildren(keep);
+                for (const car of cars) {
+                    const option = document.createElement("option");
+                    option.value = String(car.number);
+                    option.textContent = car.code + "  #" + car.number;
+                    select.appendChild(option);
+                }
+            }
+            const shown = roster.dataset.focus || "";
+            if (document.activeElement !== select && select.value !== shown) select.value = shown;
+        }
+        new MutationObserver(syncMenu).observe(document.querySelector(".top-bar"), {
+            childList: true, subtree: true, attributes: true
+        });
+        syncMenu();
+        select.addEventListener("change", () => {
+            const n = Number(select.value);
+            try {
+                if (n > 0) localStorage.setItem("focus", String(n));
+                else localStorage.removeItem("focus");
+            } catch (e) {}
+            if (socket) socket.send(JSON.stringify({ type: "focus", driver: n > 0 ? n : null }));
+            select.blur();
         });
 
         const status = document.getElementById("historic-status");

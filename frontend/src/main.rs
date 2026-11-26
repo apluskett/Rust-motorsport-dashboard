@@ -57,8 +57,10 @@ mod tests {
         let page = render_sample();
         for id in [
             ids::LAP,
-            ids::TYRE_DEG,
             ids::SESSION,
+            ids::WEATHER,
+            ids::FLAG_STATE,
+            ids::FOCUS_ROSTER,
             ids::TOWER,
             ids::TRACK_MAP,
             ids::SECTOR_TIMES,

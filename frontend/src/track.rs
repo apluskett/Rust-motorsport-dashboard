@@ -10,10 +10,11 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+/// Where a corner is. The outline files also give its number and letter;
+/// the map doesn't label corners (only cars), so they aren't read, but the
+/// corners still count toward the map's bounds so the view doesn't change.
 #[derive(Debug, Deserialize)]
 pub struct Corner {
-    pub number: u32,
-    pub letter: String,
     pub x: f64,
     pub y: f64,
 }

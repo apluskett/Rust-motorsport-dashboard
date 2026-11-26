@@ -18,8 +18,11 @@ pub use layout::dashboard_page;
 /// Element ids that live updates target. Change them here only.
 pub mod ids {
     pub const LAP: &str = "lap";
-    pub const TYRE_DEG: &str = "tyre-deg";
     pub const SESSION: &str = "session";
+    pub const WEATHER: &str = "weather";
+    pub const FLAG_STATE: &str = "flag-state";
+    /// Hidden: the cars for the header's driver menu.
+    pub const FOCUS_ROSTER: &str = "focus-roster";
     pub const TOWER: &str = "timing-tower";
     pub const TRACK_MAP: &str = "track-map";
     /// Hidden element each live update replaces with the cars' new
