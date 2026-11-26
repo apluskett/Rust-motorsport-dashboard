@@ -189,8 +189,12 @@ impl Default for SimConfig {
     }
 }
 
-/// What a lap-time model sees for one car on one lap.
+/// What a lap-time model sees for one car on one lap. The built-in
+/// `TyreModel` reads only the pace and tyre fields; the rest are there for
+/// models that use them (an ONNX model; the adversarial tests read the
+/// driver number), so they are allowed to go unread.
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct CarLap {
     pub driver_number: u32,
     pub base_lap_s: f64,

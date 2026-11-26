@@ -65,6 +65,7 @@ pub struct Feed {
 
 impl Feed {
     /// Apply one line of a messages file (one JSON envelope).
+    #[cfg(test)]
     pub fn apply_line(&mut self, line: &str) -> Result<Applied, FeedError> {
         let message: RaceMessage =
             serde_json::from_str(line).map_err(|e| FeedError::Malformed(e.to_string()))?;

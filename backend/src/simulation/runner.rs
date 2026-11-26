@@ -1054,7 +1054,7 @@ mod tests {
     #[test]
     fn lights_out_survives_a_red_flag_and_clears_on_a_new_session() {
         let mut live = live_race();
-        let mut start = |status| SessionStart {
+        let start = |status| SessionStart {
             season: 2025,
             event_name: "São Paulo Grand Prix".into(),
             session_type: "R".into(),

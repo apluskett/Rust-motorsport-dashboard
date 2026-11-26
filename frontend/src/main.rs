@@ -17,19 +17,6 @@ mod track;
 mod view;
 mod ws_test;
 
-use axum::{Router, routing::get};
-use maud::Markup;
-
-use crate::view::DashboardView;
-
-async fn dashboard() -> Markup {
-    templates::dashboard_page(&DashboardView::sample())
-}
-
-fn app() -> Router {
-    Router::new().route("/", get(dashboard))
-}
-
 #[tokio::main]
 async fn main() {
     let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3369".to_string());
@@ -59,6 +46,7 @@ async fn main() {
 mod tests {
     use super::*;
     use crate::templates::ids;
+    use crate::view::DashboardView;
 
     fn render_sample() -> String {
         templates::dashboard_page(&DashboardView::sample()).into_string()

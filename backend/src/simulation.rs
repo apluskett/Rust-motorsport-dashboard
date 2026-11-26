@@ -8,17 +8,6 @@ pub mod monte_carlo;
 pub mod runner;
 pub mod tyre_fit;
 
-use machine_learning_handler::Model;
-
-pub fn load_model(model_location: String) -> Result<Model, String> {
-    return Ok(Model {
-        model_data: Vec::new(),
-    });
-}
-
-pub fn store_model(incoming_model: Model) {
-    let model_to_be_stored = incoming_model;
-}
 // ONNX integration tests for Sprint 3
 #[cfg(test)]
 mod tests {

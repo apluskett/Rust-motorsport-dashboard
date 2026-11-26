@@ -51,10 +51,10 @@ impl ReplayBuffer {
 
     // Return updates newer than the client's last sequence number.
     pub fn since(&self, last_seen: u64) -> Replay {
-        if let Some(oldest) = self.updates.front() {
-            if last_seen < oldest.seq.saturating_sub(1) {
-                return Replay::TooOld;
-            }
+        if let Some(oldest) = self.updates.front()
+            && last_seen < oldest.seq.saturating_sub(1)
+        {
+            return Replay::TooOld;
         }
 
         Replay::Messages(
