@@ -89,9 +89,10 @@ that code goes when someone writes it. Everything else is on disk today.
 │   ├── backend.Dockerfile
 │   └── ingestion.Dockerfile
 │
-├── testing/                         # [planned] Epoch 3 fault-injection /
+├── testing/                         # Epoch 3 fault-injection /
 │                                    #   adversarial harness. Dev tooling,
 │                                    #   deliberately outside backend/
+│                                    #   (see testing/README.md)
 │
 ├── Project-Manual/                  # team process docs
 │   ├── ARCHITECTURE.md              # this file

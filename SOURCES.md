@@ -373,3 +373,94 @@ the format and the explanation requirement.
   recordings without positions) now runs in races only: in practice and
   qualifying the gap is to the fastest lap, which put P1 on the start line
 - **PR:** TBD
+
+## backend/src/main.rs, build.rs, docker/ — sqlx migrations at startup
+- **Source:** Claude (Claude Code), at Alex's request (TODO 0.1.0)
+- **What it's for:** The backend runs `sqlx::migrate!("../migrations")` before
+  serving, so a new `000N_*.sql` reaches a database that keeps its data; the
+  `db` container no longer mounts `migrations/`. `build.rs` makes cargo rebuild
+  when a migration changes. Rules for writing migrations are in CONVENTIONS.md.
+  A database built the old way needs one wipe (no `_sqlx_migrations` table)
+- **PR:** TBD
+
+## backend/src/simulation/tyre_fit.rs, monte_carlo.rs (TyreParams), grid.rs, runner.rs, race_state/live.rs (lap history)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `simulation/` and `race_state/` for this
+- **What it's for:** Tyre wear, compound pace gaps, fuel effect, dirty-air
+  penalty and per-driver wear fitted to the race before every simulation run:
+  one ridge regression (Bayesian posterior mean with the old constants as
+  priors) over every clean lap. Tyre life is a detected wear cliff, else a
+  Kaplan-Meier median of this race's stint lengths. The overtake margin is
+  the threshold that best explains which close laps became passes (probit
+  likelihood under the engine's lap noise). `TYRE_FIT=off` restores the fixed
+  priors. Kaplan-Meier and ridge regression are textbook methods; the normal
+  CDF uses Abramowitz & Stegun 7.1.26
+- **PR:** TBD
+
+## backend/src/simulation/backtest.rs, ingestion replay.py export
+- **Source:** Claude (Claude Code), at Alex's request
+- **What it's for:** `replay.py export` shapes a capture into contract messages
+  with no backend; the backtest plays whole races through `LiveRace` and the
+  runner and scores predictions (position log loss, place error, winner log
+  loss, pit-lap error) against the result. On 2025 São Paulo, 2026 Mexico City
+  and 2026 Las Vegas: log loss 2.569 -> 2.466, place error 2.42 -> 2.34,
+  winner log loss 1.78 -> 1.27, pit-lap error 6.5 -> 6.5 laps
+- **PR:** TBD
+
+## Session status: contracts/, shaping.py, pipeline.py, backend race_state/state.rs, live.rs, runner.rs, frontend
+- **Source:** Claude (Claude Code), at Alex's request (TODO, Las Vegas follow-ups);
+  F1 SessionStatus values checked against captures/2026-11-01.jsonl and
+  2026-11-22.jsonl
+- **What it's for:** `session_start.status`; the backend holds predictions,
+  strategy, tyre wear and gaps until lights out and freezes them under a red
+  flag (Aborted or TrackStatus 5). Ingestion trusts `SessionData.StatusSeries`
+  over `SessionInfo`, which F1 sent with a stale "Started" an hour early
+- **PR:** TBD
+
+## Settings menu and historic mode: frontend header.rs, layout.rs, historic.rs, bridge.rs, routes.rs, dashboard.css; backend replays.rs, api/replays.rs, race_state/feed.rs; ingestion shape_server.py
+- **Source:** Claude (Claude Code), at Alex's request (TODO 1)
+- **What it's for:** A gear menu with a system/dark/light theme and a
+  live/historic switch. Historic mode replays a viewer's own file (a raw
+  capture, shaped by ingestion's `/shape`, or contract messages) through a
+  private `Feed`/`LiveRace` and the same engine, for that viewer only, with
+  nothing written to the database; an orange banner marks it not live
+- **PR:** TBD
+
+## backend/src/datalake.rs, api/snapshots.rs, migrations/0002 — snapshot data lake
+- **Source:** Claude (Claude Code), at Alex's request (Sprint 9)
+- **What it's for:** Captures are immutable files partitioned by
+  season/event/session in their own volume (temp file, fsync, rename; never
+  overwritten), indexed in `captures` afterwards, so a capture survives a
+  database outage and exports never read the race database
+- **PR:** TBD
+
+## testing/ and backend/src/simulation/adversarial.rs — fault-injection harness
+- **Source:** Claude (Claude Code), at Alex's request (Sprint 7)
+- **What it's for:** 11 adversarial data scenarios run against a backend
+  (CRASH/INSANE/STALLED/ACCEPTED/HANDLED verdicts), and 16 malformed ONNX models
+  run through the real loader and engine. Found the ONNX environment bug below
+- **PR:** TBD
+
+## backend/src/simulation/machine_learning_handler.rs — one ONNX environment
+- **Source:** Claude (Claude Code); behaviour checked in ort 2.0.0-rc.15's
+  `environment.rs` (`CURRENT_ENV` is a `OnceLock`)
+- **What it's for:** ONNX Runtime allows one environment per process, ever;
+  the loader built one per call, so every load after the first failed. It is
+  now built once in a `LazyLock`
+- **PR:** TBD
+
+## backend/src/integration_tests.rs, frontend routes.rs tests — Sprint 8
+- **Source:** Claude (Claude Code), at Alex's request; `#[sqlx::test]` from
+  the sqlx docs
+- **What it's for:** The real app on a local port against a fresh Postgres per
+  test: ingest/ack/persist, every nack, browser predictions, snapshots and the
+  lake, historic replays writing nothing, migrations idempotent; the frontend
+  against a stub backend
+- **PR:** TBD
+
+## ingestion backend_link.py, replay.py — lossless --speed 0 replays
+- **Source:** Claude (Claude Code), found in the Sprint 9 bug bash
+- **What it's for:** A session change waits for the old session's queued
+  updates; replays wait for the connection and apply backpressure instead of
+  letting the link's queue drop the oldest
+- **PR:** TBD
