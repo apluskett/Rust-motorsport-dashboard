@@ -1,0 +1,55 @@
+name: jose-sprint89
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: msd
+      POSTGRES_PASSWORD: ${SPRINT89_DB_PASSWORD:-sprint89_local_password}
+      POSTGRES_DB: motorsport
+    ports:
+      - "55432:5432"
+    volumes:
+      - sprint89pg:/var/lib/postgresql/data
+      - ../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U msd -d motorsport"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/backend.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://msd:${SPRINT89_DB_PASSWORD:-sprint89_local_password}@db:5432/motorsport
+      BIND_ADDR: 0.0.0.0:3000
+      RUST_LOG: info
+      SIM_ITERATIONS: "10000"
+      SIM_MIN_INTERVAL_MS: "2000"
+    ports:
+      - "3100:3000"
+    volumes:
+      - sprint89data:/data
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    depends_on:
+      - backend
+    environment:
+      BACKEND_WS_URL: ws://backend:3000/ws
+      BACKEND_HTTP_URL: http://backend:3000
+      BIND_ADDR: 0.0.0.0:3369
+      RUST_LOG: info
+    ports:
+      - "3469:3369"
+
+volumes:
+  sprint89pg:
+  sprint89data:

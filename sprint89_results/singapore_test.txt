@@ -1,0 +1,22 @@
+Sprint 8 - Reliability Testing
+Test: Singapore Grand Prix 2026
+Date: November 26, 2026
+Replay speed: 20x
+Frames fed: 68181
+Timing updates generated: 28545
+Timing updates acknowledged: 28545
+Track-status updates acknowledged: 15
+Dropped updates: 0
+Replay duration: 334 seconds
+Exit code: 0
+Backend health after replay: OK
+Result: PASS - lossless replay
+
+Additional finding:
+At maximum speed (0), 18286 timing updates were dropped
+because the sender queue became full.
+
+Pending:
+Continuous uptime measurement
+Additional race weekend tests
+Full Sprint 9 bug bash
