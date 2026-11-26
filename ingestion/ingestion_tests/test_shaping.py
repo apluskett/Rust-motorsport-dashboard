@@ -692,3 +692,59 @@ def test_unusable_samples_are_skipped_not_fatal():
 def test_unusable_position_frames_are_shape_errors(bad):
     with pytest.raises(ShapeError):
         shape_car_positions(bad)
+
+
+# --- Session change (qualifying -> race on one connection) -----------------
+#
+# Modelled on captures/2026-11-01.jsonl: connected during qualifying, and F1
+# moved the feed on to the race (SessionInfo Key 11400 -> 11404) with no new
+# snapshot. Its resent stints used to merge under qualifying's, so the race
+# kept showing qualifying's last SOFT set and lap count.
+
+
+def _quali_then_race() -> FeedState:
+    state = FeedState()
+    state.apply_snapshot(
+        {
+            "SessionInfo": {"Key": 11400, "Name": "Qualifying", "Type": "Qualifying"},
+            "TimingData": {"Lines": {"1": {"NumberOfLaps": 21, "Position": "1"}}},
+            "TimingAppData": {
+                "Lines": {
+                    "1": {
+                        "Stints": [
+                            {"Compound": "SOFT", "TotalLaps": 2},
+                            {"Compound": "SOFT", "TotalLaps": 6},
+                            {"Compound": "SOFT", "TotalLaps": 1},
+                        ]
+                    }
+                }
+            },
+            "LapCount": {"CurrentLap": 1},
+        }
+    )
+    state.apply("SessionInfo", {"Key": 11404, "Name": "Race", "Type": "Race"})
+    state.apply(
+        "TimingAppData",
+        {"Lines": {"1": {"Stints": [{"Compound": "MEDIUM", "TotalLaps": 0}]}}},
+    )
+    state.apply("TimingData", {"Lines": {"1": {"Position": "1", "InPit": False}}})
+    return state
+
+
+def test_a_new_session_drops_the_old_sessions_stints_and_laps():
+    state = _quali_then_race()
+    update = shape_timing_update(state, 1, LapEvent(), "2026-11-01T19:09:08Z")
+    assert update["compound"] == "MEDIUM"
+    assert update["tyre_age_laps"] == 0
+    assert update["lap_number"] is None
+    assert state.topic("LapCount") == {}
+    assert state.session_key() == 11404
+
+
+def test_the_same_session_resent_keeps_its_state():
+    state = FeedState()
+    state.apply("SessionInfo", {"Key": 11404, "Name": "Race"})
+    state.apply("TimingData", {"Lines": {"1": {"NumberOfLaps": 30}}})
+    state.apply("SessionInfo", {"Key": 11404, "SessionStatus": "Started"})
+    assert state.topic("TimingData")["Lines"]["1"]["NumberOfLaps"] == 30
+    assert state.topic("SessionInfo")["Name"] == "Race"

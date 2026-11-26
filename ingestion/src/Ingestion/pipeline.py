@@ -59,7 +59,17 @@ class Pipeline:
         if topic == "Position.z":
             self._send_positions(payload)
             return
+        session_before = self.state.session_key()
         changed = self.state.apply(topic, payload)
+        if self.state.session_key() != session_before and session_before is not None:
+            # FeedState dropped the old session's timing; forget what we
+            # last sent so the new session's flag state goes out even if it
+            # matches (the backend clears flags on a new session).
+            logger.info(
+                f"Feed moved to a new session ({session_before} -> "
+                f"{self.state.session_key()}); cleared timing state"
+            )
+            self._track_status = None
         if topic in _SESSION_TOPICS:
             self._update_session()
         elif topic == "TrackStatus":

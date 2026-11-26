@@ -96,6 +96,23 @@ _TIMING_STATE_KEYS = (
 )
 _STINT_KEYS = ("Compound", "TotalLaps")
 
+# Topics that describe one session. When F1 moves the feed on to the next
+# session (qualifying -> race) it sends no new snapshot, only fresh frames,
+# and merging those onto the old session's state leaves qualifying's lap
+# counts and stints under the race's. These are cleared on a session change;
+# DriverList, WeatherData and the like carry over.
+_SESSION_SCOPED_TOPICS = (
+    "TimingData",
+    "TimingAppData",
+    "TimingStats",
+    "LapCount",
+    "SessionData",
+    "RaceControlMessages",
+    "TrackStatus",
+    "TopThree",
+    "TeamRadio",
+)
+
 
 class ShapeError(ValueError):
     """The frame can't become a valid message at all (not just a null field)."""
@@ -289,6 +306,11 @@ class FeedState:
     def __init__(self) -> None:
         self._topics: dict[str, dict] = {}
 
+    def session_key(self) -> Any:
+        """F1's id for the session the feed is on (SessionInfo.Key); None
+        until SessionInfo arrives. Qualifying and the race differ."""
+        return self.topic("SessionInfo").get("Key")
+
     def topic(self, name: str) -> dict:
         """Merged state of one topic; {} if nothing has arrived yet."""
         return self._topics.get(name, {})
@@ -317,6 +339,14 @@ class FeedState:
         if not isinstance(payload, dict):
             return {}  # .z topics are base64 strings; nothing to merge
 
+        if topic == "SessionInfo" and self._is_new_session(payload):
+            for name in _SESSION_SCOPED_TOPICS:
+                self._topics.pop(name, None)
+            # A new session's SessionInfo arrives whole; don't keep fields
+            # the old one had and this one doesn't.
+            self._topics["SessionInfo"] = _merge({}, payload)
+            return {}
+
         changed: dict[int, LapEvent] = {}
         if topic == "TimingData":
             for key, delta in _driver_lines(payload).items():
@@ -330,6 +360,10 @@ class FeedState:
 
         _merge(self._topics.setdefault(topic, {}), payload)
         return changed
+
+    def _is_new_session(self, payload: dict) -> bool:
+        old, new = self.session_key(), payload.get("Key")
+        return old is not None and new is not None and new != old
 
 
 # --- Payload shaping -------------------------------------------------------
