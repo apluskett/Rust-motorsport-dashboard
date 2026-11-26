@@ -54,6 +54,9 @@ pub struct DashboardView {
     /// Backend WebSocket URL for live updates. `None` renders the page
     /// static, with no connection attempt (Sprint 4).
     pub ws_url: Option<String>,
+    /// Watching an uploaded race instead of the live feed (settings →
+    /// historic): what it is, for the banner. `None` is live.
+    pub historic: Option<String>,
 }
 
 /// Time gap to the car directly ahead or behind.
@@ -323,6 +326,7 @@ impl DashboardView {
             snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
             selected_snapshot: Some(15),
             ws_url: None,
+            historic: None,
         }
     }
 }

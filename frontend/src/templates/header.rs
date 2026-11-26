@@ -26,8 +26,80 @@ pub fn header(view: &DashboardView) -> Markup {
                 div.label { "Session" }
                 (session(view))
             }
-            // Settings has no behaviour yet (credentials/login is later).
-            button.icon-button type="button" aria-label="Settings" { "⚙" }
+            div.settings {
+                button.icon-button #settings-toggle type="button"
+                    aria-label="Settings" aria-expanded="false" aria-controls="settings-panel" { "⚙" }
+                (settings_panel(view))
+            }
+        }
+    }
+}
+
+/// The settings menu. Everything here runs in the browser (see SETTINGS_JS
+/// in layout.rs): the theme is remembered in localStorage, and the data
+/// source is the page's address (`/` live, `/?replay=N` historic), so a
+/// historic page can't be mistaken for live after a reload.
+fn settings_panel(view: &DashboardView) -> Markup {
+    let historic = view.historic.is_some();
+    html! {
+        div.settings-panel #settings-panel role="dialog" aria-label="Settings" hidden {
+            h2.label { "Settings" }
+
+            fieldset {
+                legend.label { "Theme" }
+                @for (value, text) in [("system", "System"), ("dark", "Dark"), ("light", "Light")] {
+                    label.choice {
+                        input type="radio" name="theme" value=(value);
+                        (text)
+                    }
+                }
+            }
+
+            fieldset {
+                legend.label { "Data" }
+                label.choice {
+                    input type="radio" name="mode" value="live" checked[!historic];
+                    "Live"
+                }
+                label.choice {
+                    input type="radio" name="mode" value="historic" checked[historic];
+                    "Historic (your file)"
+                }
+                div #historic-load hidden[!historic] {
+                    p.hint {
+                        "Bring your own race data: an F1 capture ("
+                        code { "captures/*.jsonl" }
+                        ") or contract messages ("
+                        code { "replay.py export" }
+                        "). It plays for you only; live predictions carry on."
+                    }
+                    input #historic-file type="file" accept=".jsonl,.ndjson,.json,.txt";
+                    div.row {
+                        label.hint for="historic-speed" { "Speed" }
+                        select #historic-speed {
+                            @for speed in [1, 5, 10, 30, 60] {
+                                option value=(speed) selected[speed == 10] { (speed) "×" }
+                            }
+                        }
+                        button.snapshot #historic-start type="button" { "Replay file" }
+                    }
+                    p.hint #historic-status aria-live="polite" {}
+                }
+            }
+        }
+    }
+}
+
+/// Across the top of a historic page, so nobody watches a replay thinking
+/// it's live.
+pub fn historic_banner(view: &DashboardView) -> Markup {
+    html! {
+        @if let Some(label) = &view.historic {
+            div.historic-banner role="status" {
+                strong { "Historic replay — not live" }
+                span { (label) }
+                a href="/" { "Back to live" }
+            }
         }
     }
 }

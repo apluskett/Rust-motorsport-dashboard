@@ -67,6 +67,9 @@ services:
       FOCUS_DRIVER: ${FOCUS_DRIVER:-}
       SIM_ITERATIONS: ${SIM_ITERATIONS:-10000}
       SIM_MIN_INTERVAL_MS: ${SIM_MIN_INTERVAL_MS:-2000}
+      # Historic mode: raw F1 captures uploaded from the dashboard are
+      # shaped by ingestion (backend/src/replays.rs).
+      SHAPER_URL: http://ingestion:8765/shape
     volumes:
       # predictions.jsonl lands here.
       - backenddata:/data
@@ -118,6 +121,9 @@ services:
     environment:
       BACKEND_WS_URL: ws://backend:3000/ingest
       FASTF1_CACHE: /cache
+      # Shapes historic-mode uploads for the backend (shape_server.py).
+      # Inside the compose network only; no host port.
+      SHAPE_PORT: "8765"
       # Optional: F1 account for an authenticated feed and archive replays.
       F1_USERNAME: ${F1_USERNAME:-}
       F1_PASSWORD: ${F1_PASSWORD:-}

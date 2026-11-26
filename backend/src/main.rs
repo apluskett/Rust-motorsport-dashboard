@@ -4,6 +4,7 @@ mod api;
 mod app;
 mod db_writer;
 mod race_state;
+mod replays;
 mod simulation;
 mod snapshots;
 mod strategy;
@@ -16,7 +17,7 @@ use crate::snapshots::EntryKind;
 use axum::{
     Router,
     extract::{
-        State,
+        DefaultBodyLimit, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::Response,
@@ -583,6 +584,12 @@ async fn main() {
         .route("/ingest", get(ingest_handler))
         .route("/ws", get(api::ws::ws_handler))
         .route("/snapshots", post(api::snapshots::capture_handler))
+        .route(
+            "/replays",
+            post(api::replays::start_handler)
+                .layer(DefaultBodyLimit::max(api::replays::MAX_UPLOAD_BYTES)),
+        )
+        .route("/replays/{id}/ws", get(api::replays::ws_handler))
         .with_state(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());

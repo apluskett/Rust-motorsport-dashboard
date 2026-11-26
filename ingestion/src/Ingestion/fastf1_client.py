@@ -355,6 +355,13 @@ def main():
         logger.warning(
             "BACKEND_WS_URL is empty; capturing only, not sending to the backend"
         )
+    shape_port = os.environ.get("SHAPE_PORT", "")
+    if shape_port:
+        # Historic mode's raw-capture uploads (shape_server.py). Its own
+        # thread and FeedState per request; never touches the live pipeline.
+        import shape_server
+
+        shape_server.start(int(shape_port))
     deadman = Deadman(timeout=DEADMAN_S)
     deadman.start()
     supervise(lambda: run_once(heartbeat=deadman.beat), heartbeat=deadman.beat)

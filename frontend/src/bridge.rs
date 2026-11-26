@@ -235,6 +235,58 @@ pub async fn browser_ws(ws: WebSocketUpgrade, State(live): State<Live>) -> Respo
     ws.on_upgrade(move |socket| serve_browser(socket, live))
 }
 
+/// One viewer's historic replay (settings → historic): its own connection
+/// to the backend's replay socket at `url`, rendered the same way as live.
+/// No shared history or resume: the replay belongs to this page alone, and
+/// a reload simply starts reading it again from the newest record.
+pub async fn serve_replay(mut socket: WebSocket, url: String) {
+    let upstream = match connect_async(url.as_str()).await {
+        Ok((stream, _)) => Some(stream),
+        Err(error) => {
+            eprintln!("Replay socket {url} unavailable: {error}");
+            None
+        }
+    };
+    let Some(mut upstream) = upstream else {
+        let _ = socket.send(Message::Text(replay_ended_note().into())).await;
+        return;
+    };
+    loop {
+        tokio::select! {
+            message = upstream.next() => match message {
+                Some(Ok(BackendMessage::Text(text))) => {
+                    if let Some((html, _)) = render_with_track(text.as_str())
+                        && socket.send(Message::Text(html.into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Some(Ok(BackendMessage::Close(_))) | Some(Err(_)) | None => {
+                    let _ = socket.send(Message::Text(replay_ended_note().into())).await;
+                    break;
+                }
+                Some(Ok(_)) => {}
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+/// Replaces the predictions panel when a replay is gone (it ended and
+/// nobody was watching, or the backend restarted).
+fn replay_ended_note() -> String {
+    crate::templates::predictions::place_predictions(
+        &[],
+        &[],
+        Some("This replay has ended. Choose Live, or load the file again, in Settings (⚙)."),
+    )
+    .into_string()
+    .replacen("<section", "<section hx-swap-oob=\"true\"", 1)
+}
+
 async fn serve_browser(mut socket: WebSocket, live: Live) {
     // Subscribe first so updates made during the handshake are queued.
     let mut updates = live.updates.subscribe();

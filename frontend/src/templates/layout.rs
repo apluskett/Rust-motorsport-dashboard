@@ -411,6 +411,97 @@ const CAR_MAP_JS: &str = r#"
 })();
 "#;
 
+// Before first paint, so the page never flashes the wrong theme: the saved
+// choice, else the system's.
+const THEME_BOOT_JS: &str = r#"
+(function () {
+    let saved = "system";
+    try { saved = localStorage.getItem("theme") || "system"; } catch (e) {}
+    const light = saved === "light" ||
+        (saved === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+})();
+"#;
+
+// The settings menu (templates/header.rs): open/close, theme, and the
+// live / historic switch with its file upload.
+const SETTINGS_JS: &str = r#"
+(function () {
+    function savedTheme() {
+        try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; }
+    }
+    function applyTheme(choice) {
+        const light = choice === "light" ||
+            (choice === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+    }
+    matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+        if (savedTheme() === "system") applyTheme("system");
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+        const toggle = document.getElementById("settings-toggle");
+        const panel = document.getElementById("settings-panel");
+        if (!toggle || !panel) return;
+
+        function open(yes) {
+            panel.hidden = !yes;
+            toggle.setAttribute("aria-expanded", yes ? "true" : "false");
+        }
+        toggle.addEventListener("click", () => open(panel.hidden));
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") open(false); });
+        document.addEventListener("click", (e) => {
+            if (!panel.hidden && !panel.contains(e.target) && e.target !== toggle) open(false);
+        });
+
+        const theme = savedTheme();
+        panel.querySelectorAll('input[name="theme"]').forEach((input) => {
+            input.checked = input.value === theme;
+            input.addEventListener("change", () => {
+                try { localStorage.setItem("theme", input.value); } catch (e) {}
+                applyTheme(input.value);
+            });
+        });
+
+        const load = document.getElementById("historic-load");
+        const onHistoricPage = new URLSearchParams(location.search).has("replay");
+        panel.querySelectorAll('input[name="mode"]').forEach((input) => {
+            input.addEventListener("change", () => {
+                if (input.value === "live") {
+                    if (onHistoricPage) location.href = "/";
+                    load.hidden = true;
+                } else {
+                    load.hidden = false;
+                }
+            });
+        });
+
+        const status = document.getElementById("historic-status");
+        document.getElementById("historic-start").addEventListener("click", async () => {
+            const file = document.getElementById("historic-file").files[0];
+            if (!file) { status.textContent = "Choose a file first."; return; }
+            const speed = document.getElementById("historic-speed").value;
+            status.textContent = "Uploading " + file.name + "…";
+            try {
+                const reply = await fetch("/historic?speed=" + encodeURIComponent(speed), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream" },
+                    body: file
+                });
+                const data = await reply.json().catch(() => ({}));
+                if (!reply.ok) {
+                    status.textContent = "Not loaded: " + (data.error || reply.statusText);
+                    return;
+                }
+                location.href = "/?replay=" + data.id;
+            } catch (error) {
+                status.textContent = "Not loaded: " + error;
+            }
+        });
+    });
+})();
+"#;
+
 /// The full dashboard page.
 pub fn dashboard_page(view: &DashboardView) -> Markup {
     html! {
@@ -419,17 +510,23 @@ pub fn dashboard_page(view: &DashboardView) -> Markup {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (view.team_name) " — Strategy Dashboard" }
+                title {
+                    @if view.historic.is_some() { "HISTORIC · " }
+                    (view.team_name) " — Strategy Dashboard"
+                }
+                script { (PreEscaped(THEME_BOOT_JS)) }
                 style { (PreEscaped(STYLE)) }
                 script src=(HTMX_JS) {}
                 script src=(HTMX_WS_JS) {}
                 // Sprint 6: Enable WebSocket reconnection and backlog replay.
                 script { (PreEscaped(WS_RESUME_JS)) }
                 script { (PreEscaped(CAR_MAP_JS)) }
+                script { (PreEscaped(SETTINGS_JS)) }
             }
             // With no ws_url the page is static and makes no connection.
             body hx-ext="ws" ws-connect=[view.ws_url.as_deref()] {
-                div.dashboard {
+                div.dashboard.historic[view.historic.is_some()] {
+                    (header::historic_banner(view))
                     (header::header(view))
                     main.body {
                         (panels::timing_tower(view))

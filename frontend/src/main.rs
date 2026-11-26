@@ -8,6 +8,7 @@
 
 mod bridge;
 mod capture;
+mod historic;
 mod live_updates;
 mod replay;
 mod routes;
@@ -45,9 +46,13 @@ async fn main() {
     let live = bridge::Live::new();
     bridge::spawn(backend_url, live.clone());
 
-    axum::serve(listener, routes::router(live, capture::Capture::from_env()))
-        .await
-        .expect("Axum server failed");
+    let historic = historic::Historic::new(&capture::backend_http_base());
+    axum::serve(
+        listener,
+        routes::router(live, capture::Capture::from_env(), historic),
+    )
+    .await
+    .expect("Axum server failed");
 }
 
 #[cfg(test)]
@@ -132,5 +137,31 @@ mod tests {
         };
         let page = templates::dashboard_page(&view).into_string();
         assert!(page.contains("<title>&lt;script&gt; — Strategy"));
+    }
+
+    #[test]
+    fn settings_menu_has_theme_and_data_source() {
+        let html = render_sample();
+        assert!(html.contains("id=\"settings-panel\""));
+        assert!(html.contains("name=\"theme\" value=\"light\""));
+        assert!(html.contains("name=\"mode\" value=\"live\" checked"));
+        assert!(html.contains("id=\"historic-file\""));
+        assert!(
+            !html.contains("class=\"historic-banner\""),
+            "live page has no banner"
+        );
+    }
+
+    #[test]
+    fn a_historic_page_says_so_everywhere() {
+        let mut view = DashboardView::sample();
+        view.historic = Some("2026 Las Vegas Grand Prix, race · your file · 10×".into());
+        let html = templates::dashboard_page(&view).into_string();
+        assert!(html.contains("class=\"historic-banner\""));
+        assert!(html.contains("Historic replay — not live"));
+        assert!(html.contains("Las Vegas Grand Prix, race"));
+        assert!(html.contains("<title>HISTORIC · "));
+        assert!(html.contains("class=\"dashboard historic\""));
+        assert!(html.contains("name=\"mode\" value=\"historic\" checked"));
     }
 }

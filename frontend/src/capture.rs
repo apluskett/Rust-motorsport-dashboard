@@ -25,17 +25,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// BACKEND_HTTP_URL, else worked out from BACKEND_WS_URL, else localhost.
     pub fn from_env() -> Self {
-        let base = std::env::var("BACKEND_HTTP_URL")
-            .ok()
-            .or_else(|| {
-                std::env::var("BACKEND_WS_URL")
-                    .ok()
-                    .map(|ws| http_base(&ws))
-            })
-            .unwrap_or_else(|| "http://localhost:3000".to_owned());
-        Self::new(&base)
+        Self::new(&backend_http_base())
     }
 
     pub fn new(base: &str) -> Self {
@@ -77,6 +68,19 @@ impl Capture {
             Err(reason)
         }
     }
+}
+
+/// The backend's HTTP base URL: BACKEND_HTTP_URL, else worked out from
+/// BACKEND_WS_URL, else localhost.
+pub fn backend_http_base() -> String {
+    std::env::var("BACKEND_HTTP_URL")
+        .ok()
+        .or_else(|| {
+            std::env::var("BACKEND_WS_URL")
+                .ok()
+                .map(|ws| http_base(&ws))
+        })
+        .unwrap_or_else(|| "http://localhost:3000".to_owned())
 }
 
 /// `ws://backend:3000/ws` -> `http://backend:3000`.
