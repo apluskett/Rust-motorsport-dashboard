@@ -3,6 +3,8 @@
 mod api;
 mod app;
 mod db_writer;
+#[cfg(test)]
+mod integration_tests;
 mod race_state;
 mod replays;
 mod simulation;
@@ -536,6 +538,23 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     println!("WebSocket connection closed");
 }
 
+/// Every route the backend serves. Separate from `main` so the integration
+/// tests (`integration_tests.rs`) serve exactly the same app.
+fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/ingest", get(ingest_handler))
+        .route("/ws", get(api::ws::ws_handler))
+        .route("/snapshots", post(api::snapshots::capture_handler))
+        .route(
+            "/replays",
+            post(api::replays::start_handler)
+                .layer(DefaultBodyLimit::max(api::replays::MAX_UPLOAD_BYTES)),
+        )
+        .route("/replays/{id}/ws", get(api::replays::ws_handler))
+        .with_state(state)
+}
+
 #[tokio::main]
 async fn main() {
     // Load variables from backend/.env if the file exists.
@@ -579,18 +598,7 @@ async fn main() {
         sim_rx,
     ));
 
-    let app = Router::new()
-        .route("/health", get(health_handler))
-        .route("/ingest", get(ingest_handler))
-        .route("/ws", get(api::ws::ws_handler))
-        .route("/snapshots", post(api::snapshots::capture_handler))
-        .route(
-            "/replays",
-            post(api::replays::start_handler)
-                .layer(DefaultBodyLimit::max(api::replays::MAX_UPLOAD_BYTES)),
-        )
-        .route("/replays/{id}/ws", get(api::replays::ws_handler))
-        .with_state(state);
+    let app = app(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
 

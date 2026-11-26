@@ -153,6 +153,23 @@ _flag, data = receive_response(sock)   # flag ignored on purpose
 
 ---
 
+## Running the Tests
+
+| What | Where | Command | Needs |
+|---|---|---|---|
+| Unit tests | `backend/`, `frontend/` | `cargo test` | nothing |
+| Ingestion tests | `ingestion/` | `uv run pytest` | nothing |
+| Contract checks | `ingestion/` | `uv run python ../contracts/validate_contract.py` | nothing |
+| Backend integration tests | `backend/` | `cargo test integration -- --ignored` | `DATABASE_URL` to a Postgres the tests can create databases in (each test gets its own) |
+| Prediction backtest | `backend/` | `BACKTEST_FILES=... cargo test --release backtest -- --ignored --nocapture` | race files from `replay.py export` |
+| Fault-injection harness | `testing/` | see `testing/README.md` | a throwaway backend |
+| Malformed models | `backend/` | `ADVERSARIAL_MODELS=../testing/out/models cargo test adversarial_models -- --ignored --nocapture` | `testing/harness/models.py` run once |
+
+`cargo test` stays database-free on purpose: anything needing Postgres,
+race files or a running stack is `#[ignore]`d and says what it needs.
+
+---
+
 ## Database Migrations
 
 The backend applies `migrations/` itself at startup (`sqlx::migrate!` in

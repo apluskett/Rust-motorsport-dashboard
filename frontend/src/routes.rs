@@ -115,3 +115,128 @@ pub fn router(live: Live, capture: Capture, historic: Historic) -> Router {
             ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")),
         )
 }
+
+/// The whole frontend app on a local port, against a stub backend: what a
+/// browser actually gets from each route.
+#[cfg(test)]
+mod tests {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    async fn spawn(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// A backend that accepts any replay upload as #7, Las Vegas.
+    async fn stub_backend() -> String {
+        spawn(Router::new().route(
+            "/replays",
+            post(|body: String| async move {
+                if body.contains("bad") {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({"error": "not a race file"})),
+                    );
+                }
+                (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "id": 7, "event_name": "Las Vegas Grand Prix", "session_type": "R",
+                        "season": 2026, "messages": 10, "rejected": 0, "speed": 30,
+                        "format": "capture"
+                    })),
+                )
+            }),
+        ))
+        .await
+    }
+
+    async fn frontend(backend: &str) -> String {
+        let capture = Capture::new(backend);
+        spawn(router(Live::new(), capture, Historic::new(backend))).await
+    }
+
+    #[tokio::test]
+    async fn the_live_page_connects_to_the_live_socket() {
+        let base = frontend(&stub_backend().await).await;
+        let html = reqwest::get(format!("{base}/"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("ws-connect=\"/ws\""));
+        assert!(!html.contains("class=\"historic-banner\""));
+    }
+
+    #[tokio::test]
+    async fn an_upload_becomes_a_labelled_historic_page() {
+        let base = frontend(&stub_backend().await).await;
+        let client = reqwest::Client::new();
+        let reply = client
+            .post(format!("{base}/historic?speed=30"))
+            .body("{\"recv\": 1}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 201);
+        let info: serde_json::Value = reply.json().await.unwrap();
+        assert_eq!(info["id"], 7);
+
+        let html = reqwest::get(format!("{base}/?replay=7"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("ws-connect=\"/ws?replay=7\""));
+        assert!(html.contains("2026 Las Vegas Grand Prix, race · your file · 30×"));
+        assert!(
+            html.contains("data-circuit=\"Las Vegas\""),
+            "the replay's map"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_backends_refusal_reaches_the_page() {
+        let base = frontend(&stub_backend().await).await;
+        let reply = reqwest::Client::new()
+            .post(format!("{base}/historic"))
+            .body("bad")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 422);
+        let body: serde_json::Value = reply.json().await.unwrap();
+        assert_eq!(body["error"], "not a race file");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_replay_still_says_historic() {
+        // The frontend restarted and forgot replay 3: still not "live".
+        let base = frontend(&stub_backend().await).await;
+        let html = reqwest::get(format!("{base}/?replay=3"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("Historic replay — not live"));
+        assert!(html.contains("replay #3"));
+    }
+
+    #[tokio::test]
+    async fn static_assets_are_served() {
+        let base = frontend(&stub_backend().await).await;
+        let reply = reqwest::get(format!("{base}/static/tracks/las-vegas.json"))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+    }
+}

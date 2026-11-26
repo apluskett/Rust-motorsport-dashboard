@@ -14,4 +14,10 @@ tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "net", "s
 ort = "=2.0.0-rc.15"
 rayon = "1.12"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
-reqwest = { version = "0.13.5", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+# Integration tests (src/integration_tests.rs) drive /ingest and /ws as
+# real WebSocket clients; same versions as the frontend.
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
