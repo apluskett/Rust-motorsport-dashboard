@@ -365,6 +365,37 @@ struct Record {
     /// board record and on older backends.
     #[serde(default)]
     strategy: Vec<StrategyRow>,
+
+    /// The tyre numbers the run used, fitted to the race. Absent with the
+    /// backend's TYRE_FIT off, and on older backends.
+    tyre_fit: Option<TyreFitRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TyreFitRecord {
+    compounds: Vec<CompoundFitRow>,
+    #[serde(default)]
+    driver_wear_s_per_lap: std::collections::BTreeMap<String, f64>,
+    fuel_s_per_lap: f64,
+    dirty_air_penalty_s: f64,
+    overtake_margin_s: f64,
+    clean_laps: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompoundFitRow {
+    /// "Soft", "Medium", "Hard" (the backend's `Compound`).
+    compound: String,
+    params: CompoundParamsRow,
+    laps: usize,
+    wear_sd_s: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompoundParamsRow {
+    pace_offset_s: f64,
+    degradation_s_per_lap: f64,
+    life_laps: u32,
 }
 
 /// One row of the backend's strategy comparison, sorted best first.
@@ -554,6 +585,8 @@ fn blank_view() -> DashboardView {
         lap: 0,
         total_laps: 0,
         tyres: None,
+        tyre_wear: None,
+        tyre_fit_detail: String::new(),
         session: "Waiting for data".into(),
         gap_ahead: None,
         gap_behind: None,
@@ -592,6 +625,8 @@ fn to_view(record: &Record) -> DashboardView {
                 .find(|r| r.driver_number == f.driver_number)
         })
         .and_then(tyres);
+    view.tyre_wear = tyre_wear(record);
+    view.tyre_fit_detail = tyre_fit_detail(record);
     view.predictions = place_predictions(record);
     view.field = field_predictions(record);
     view.predictions_note = record.paused.clone();
@@ -809,6 +844,61 @@ fn tyres(row: &BoardRow) -> Option<String> {
     let stops = row.pit_stops;
     parts.push(format!("{stops} stop{}", if stops == 1 { "" } else { "s" }));
     Some(parts.join(" · "))
+}
+
+/// Our compound's fitted wear (ours on top of it, if the fit has one) and
+/// the clean laps on that compound behind it.
+fn tyre_wear(record: &Record) -> Option<String> {
+    let fit = record.tyre_fit.as_ref()?;
+    let ours = record.focus.as_ref()?.driver_number;
+    let row = record.board.iter().find(|r| r.driver_number == ours)?;
+    let compound = row.compound.as_deref()?;
+    let c = fit
+        .compounds
+        .iter()
+        .find(|c| c.compound.eq_ignore_ascii_case(compound))?;
+    let own = fit
+        .driver_wear_s_per_lap
+        .get(&ours.to_string())
+        .copied()
+        .unwrap_or(0.0);
+    let wear = (c.params.degradation_s_per_lap + own).max(0.0);
+    Some(if c.laps == 0 {
+        format!("wear {wear:.3} s/lap · no laps yet (default)")
+    } else {
+        format!(
+            "wear {wear:.3} s/lap · {} lap{}",
+            c.laps,
+            if c.laps == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// One line per dry compound, then the race-wide numbers.
+fn tyre_fit_detail(record: &Record) -> String {
+    let Some(fit) = &record.tyre_fit else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = fit
+        .compounds
+        .iter()
+        .map(|c| {
+            format!(
+                "{}: wear {:.3} ± {:.3} s/lap, {:+.2} s vs soft, life {} laps ({} laps)",
+                c.compound,
+                c.params.degradation_s_per_lap,
+                c.wear_sd_s,
+                c.params.pace_offset_s,
+                c.params.life_laps,
+                c.laps
+            )
+        })
+        .collect();
+    lines.push(format!(
+        "Fuel {:.3} s/lap · dirty air {:.2} s · overtake margin {:.2} s · {} clean laps",
+        fit.fuel_s_per_lap, fit.dirty_air_penalty_s, fit.overtake_margin_s, fit.clean_laps
+    ));
+    lines.join("\n")
 }
 
 fn label_of(record: &Record, n: u32) -> String {
@@ -1234,6 +1324,34 @@ mod tests {
         assert_eq!(view.session, "Race · Safety car");
         // No focus car: no tyres to show, rather than someone else's.
         assert_eq!(view.tyres, None);
+    }
+
+    #[test]
+    fn tyre_stat_shows_the_fitted_wear_and_its_laps() {
+        let fit = r#", "tyre_fit": {"compounds": [
+              {"compound": "Medium", "laps": 750, "wear_sd_s": 0.004,
+               "params": {"pace_offset_s": 0.23, "degradation_s_per_lap": 0.056, "life_laps": 30}},
+              {"compound": "Hard", "laps": 0, "wear_sd_s": 0.02,
+               "params": {"pace_offset_s": 0.8, "degradation_s_per_lap": 0.03, "life_laps": 40}}],
+            "driver_wear_s_per_lap": {"4": 0.004},
+            "fuel_s_per_lap": 0.032, "dirty_air_penalty_s": 0.24,
+            "overtake_margin_s": 0.15, "clean_laps": 954}}"#;
+        let json = record(true);
+        // Splice the fit in before the closing brace.
+        let json = format!("{}{fit}", &json[..json.len() - 1]);
+        let view = to_view(&serde_json::from_str(&json).unwrap());
+        // Car 4 is on mediums: compound wear plus its own.
+        assert_eq!(
+            view.tyre_wear.as_deref(),
+            Some("wear 0.060 s/lap · 750 laps")
+        );
+        assert!(view.tyre_fit_detail.contains("Hard: wear 0.030"));
+        assert!(view.tyre_fit_detail.contains("954 clean laps"));
+
+        // No fit (older backend, or TYRE_FIT off): nothing extra shown.
+        let view = to_view(&serde_json::from_str(&record(true)).unwrap());
+        assert_eq!(view.tyre_wear, None);
+        assert_eq!(view.tyre_fit_detail, "");
     }
 
     #[test]

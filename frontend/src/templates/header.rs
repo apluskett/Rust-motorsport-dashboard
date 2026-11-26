@@ -44,9 +44,17 @@ pub fn lap(view: &DashboardView) -> Markup {
     }
 }
 
+/// Our tyres, and under them the wear fitted to this race (see the
+/// backend's tyre_fit.rs) with how many laps it rests on: a number from 12
+/// laps is a guess, one from 400 is solid. Hover for every compound.
 pub fn tyres(view: &DashboardView) -> Markup {
     html! {
-        div.stat-value id=(ids::TYRE_DEG) { (view.tyres.as_deref().unwrap_or("—")) }
+        div.stat-value id=(ids::TYRE_DEG) title=(view.tyre_fit_detail) {
+            (view.tyres.as_deref().unwrap_or("—"))
+            @if let Some(wear) = &view.tyre_wear {
+                div.stat-sub { (wear) }
+            }
+        }
     }
 }
 

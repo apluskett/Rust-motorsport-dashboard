@@ -21,6 +21,12 @@ pub struct DashboardView {
     /// Our car's tyres, e.g. "MEDIUM · 12 laps · 1 stop". `None` shows a
     /// dash. (Timing data has compound and age, not a wear percentage.)
     pub tyres: Option<String>,
+    /// Our compound's fitted wear and what it rests on, e.g. "wear 0.056
+    /// s/lap · 750 laps". `None` without a focus car or a tyre fit.
+    pub tyre_wear: Option<String>,
+    /// Every dry compound's fitted numbers, one per line (the stat's
+    /// tooltip). Empty without a tyre fit.
+    pub tyre_fit_detail: String,
     pub session: String,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
@@ -195,6 +201,8 @@ impl DashboardView {
             lap: 34,
             total_laps: 58,
             tyres: Some("SOFT · 14 laps · 1 stop".into()),
+            tyre_wear: Some("wear 0.082 s/lap · 160 laps".into()),
+            tyre_fit_detail: String::new(),
             session: "Race".into(),
             gap_ahead: Some(Gap {
                 position: 4,

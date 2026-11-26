@@ -90,6 +90,7 @@ body {
 
 .stat { border-left: 1px solid var(--panel-border); padding-left: 16px; }
 .stat-value { font-size: 18px; font-weight: 600; margin-top: 2px; }
+.stat-sub { font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 2px; }
 .upper { text-transform: uppercase; }
 
 .icon-button {
