@@ -340,7 +340,20 @@ body {
 }
 
 /* --- Settings menu (header gear) --- */
-.settings { position: relative; }
+/* The gear sits in its own cut-out at the right end of the bar, always the
+   normal panel colour: it isn't part of the flag. Negative margins take it
+   to the bar's edges (the bar has 12px 16px padding and a 2px border). */
+.settings {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  margin: -12px -16px -14px 0;
+  padding: 0 16px;
+  background: var(--panel);
+  color: var(--text);
+  border-left: 1px solid var(--panel-border);
+}
 .settings-panel {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 10;
   width: 320px; padding: 14px;
