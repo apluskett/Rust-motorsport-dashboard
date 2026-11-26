@@ -19,7 +19,7 @@ that code goes when someone writes it. Everything else is on disk today.
 
 ```
 /
-├── frontend/                        # [planned] Rust — "Rust Front End" box
+├── frontend/                        # Rust — "Rust Front End" box
 │   ├── src/
 │   │   ├── main.rs                  # Axum server entrypoint
 │   │   ├── routes/                  # HTTP routes serving Maud templates
@@ -30,7 +30,7 @@ that code goes when someone writes it. Everything else is on disk today.
 │   │   └── login.rs                 # credentials pipeline UI ("login" box)
 │   └── Cargo.toml
 │
-├── backend/                         # [planned] Rust — "Rust Back End" box
+├── backend/                         # Rust — "Rust Back End" box
 │   ├── src/
 │   │   ├── main.rs
 │   │   ├── race_state/              # owns the Race Data Handler + race state
@@ -85,9 +85,9 @@ that code goes when someone writes it. Everything else is on disk today.
 │   │                                #   from THIS directory, not the repo
 │   │                                #   root. A root .env is ignored.
 │   ├── .env                         # gitignored, local only
-│   ├── frontend.Dockerfile          # [planned]
-│   ├── backend.Dockerfile           # [planned]
-│   └── ingestion.Dockerfile         # [planned]
+│   ├── frontend.Dockerfile
+│   ├── backend.Dockerfile
+│   └── ingestion.Dockerfile
 │
 ├── testing/                         # [planned] Epoch 3 fault-injection /
 │                                    #   adversarial harness. Dev tooling,
@@ -101,7 +101,7 @@ that code goes when someone writes it. Everything else is on disk today.
 │   ├── AI_POLICY.md                 # where AI tooling is and isn't allowed
 │   └── CITATIONS.md                 # how to cite and write up sources
 │
-├── SOURCES.md                       # [planned] running summary of cited
+├── SOURCES.md                       # running summary of cited
 │                                    #   sources — see CITATIONS.md
 ├── SPRINT.md                        # 9-week sprint plan
 ├── README.md
