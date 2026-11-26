@@ -16,6 +16,12 @@ spend its first hour on the pre-race build-up. Use --from-lap 2 for a race:
 F1's LapCount already says lap 1 before the start, so the default of 1
 starts pacing during the build-up. --speed 0 sends everything as fast as
 the backend acks it.
+
+  # Shape a capture into contract messages, without a backend: one envelope
+  # per line, in the order the backend would receive them. Used by the
+  # backend's backtest and as a "bring your own data" file for the
+  # dashboard's historic mode.
+  python replay.py export captures/2026-11-24.jsonl race.messages.jsonl
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +41,7 @@ from typing import Any
 import requests
 from backend_link import BackendLink
 from pipeline import Pipeline
-from shaping import format_utc, parse_utc
+from shaping import envelope, format_utc, parse_utc
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +277,86 @@ def replay(
     return fed
 
 
+# --- Exporting contract messages ---------------------------------------------
+
+
+class FileSink:
+    """A pipeline sink that writes contract envelopes instead of sending them.
+
+    Mirrors BackendLink's ordering rules, so the file is what the backend
+    would have received on one unbroken connection: nothing before the first
+    session_start, flag changes held until there is a session, and a new
+    session starts a new flag history. sent_at is the capture's own recv
+    time (set through `at`), so a replay of the file keeps the race's
+    timeline.
+    """
+
+    def __init__(self, out, positions: bool = True):
+        self.out = out
+        self.positions = positions
+        self.at: datetime | None = None
+        self.seq = 0
+        self.stats: Counter[str] = Counter()
+        self._session_key: tuple | None = None
+        self._held_track: list[dict] = []
+
+    def _write(self, kind: str, payload: dict) -> None:
+        self.seq += 1
+        self.out.write(
+            json.dumps(envelope(kind, self.seq, payload, self.at), ensure_ascii=False)
+            + "\n"
+        )
+        self.stats[kind] += 1
+
+    def set_session(self, payload: dict) -> None:
+        key = (
+            payload.get("season"),
+            payload.get("event_name"),
+            payload.get("session_type"),
+        )
+        new_session = self._session_key is not None and key != self._session_key
+        self._session_key = key
+        if new_session:
+            self._held_track = []
+        self._write("session_start", payload)
+        for status in self._held_track:
+            self._write("track_status", status)
+        self._held_track = []
+
+    def submit_track_status(self, payload: dict) -> None:
+        if self._session_key is None:
+            self._held_track.append(payload)
+        else:
+            self._write("track_status", payload)
+
+    def submit_positions(self, payload: dict) -> None:
+        if self.positions and self._session_key is not None:
+            self._write("car_positions", payload)
+
+    def submit_timing(self, payload: dict) -> None:
+        if self._session_key is None:
+            self.stats["dropped_no_session"] += 1
+            return
+        self._write("timing_update", payload)
+
+
+def export_messages(lines: Iterable[dict], out, positions: bool = True) -> FileSink:
+    """Shape capture lines into contract messages written to `out`."""
+    sink = FileSink(out, positions=positions)
+    pipeline = Pipeline(sink, source="replay:export")
+
+    def stamped() -> Iterator[dict]:
+        for line in lines:
+            try:
+                sink.at = parse_utc(line["recv"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            yield line
+
+    replay(stamped(), pipeline, speed=0)
+    return sink
+
+
 def _int(value: Any) -> int | None:
     try:
         return int(value)
@@ -298,6 +385,16 @@ def main(argv: list[str] | None = None) -> int:
         help="also download every other feed the live client subscribes to, "
         "including car positions (Position.z) and telemetry (CarData.z)",
     )
+    e = sub.add_parser(
+        "export", help="shape a capture into contract messages (no backend needed)"
+    )
+    e.add_argument("path")
+    e.add_argument("out", help="contract messages, one JSON envelope per line")
+    e.add_argument(
+        "--no-positions",
+        action="store_true",
+        help="leave out car_positions (much smaller; the backtest doesn't need them)",
+    )
     for p in (f, a):
         p.add_argument(
             "--speed", type=float, default=10.0, help="1 = real time, 0 = no waiting"
@@ -319,6 +416,14 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)s] %(message)s",
         handlers=[logging.StreamHandler(sys.stdout)],
     )
+
+    if args.source == "export":
+        with open(args.out, "w", encoding="utf-8") as out:
+            sink = export_messages(
+                read_capture(args.path), out, positions=not args.no_positions
+            )
+        logger.info(f"Wrote {sink.seq} messages to {args.out}: {dict(sink.stats)}")
+        return 0
 
     if args.source == "archive":
         lines: Iterable[dict] = download_archive(
