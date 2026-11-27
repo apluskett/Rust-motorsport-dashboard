@@ -69,6 +69,10 @@ pub struct DriverLive {
     pub position: Option<u32>,
     /// Laps completed.
     pub lap_number: Option<u32>,
+    /// When the car last crossed the line (epoch ms, F1's clock): the
+    /// update that raised `lap_number`. With `LiveRace::clock_ms`, how far
+    /// round its lap it is, for a map with no position feed.
+    pub lap_started_ms: Option<i64>,
     pub gap_to_leader_ms: Option<i64>,
     pub compound: Option<String>,
     pub tyre_age_laps: Option<u32>,
@@ -383,6 +387,17 @@ impl LiveRace {
             car.lap_touched_pit = true;
         }
 
+        // A rise in the lap count is a crossing. So is a car's first count
+        // of 1 (F1 sends none before its first crossing). A first count of
+        // 10 means we joined mid-session: when it crossed is unknown.
+        let crossed = match (car.lap_number, update.lap_number) {
+            (Some(before), Some(now)) => now > before,
+            (None, Some(now)) => now <= 1,
+            _ => false,
+        };
+        if crossed && let Some(at) = epoch_ms(&update.recorded_at) {
+            car.lap_started_ms = Some(at);
+        }
         car.position = update.position;
         car.lap_number = update.lap_number;
         car.gap_to_leader_ms = update.gap_to_leader_ms;
@@ -512,6 +527,33 @@ mod tests {
         let mut race = LiveRace::default();
         race.apply_session(1, &start(Some(71)));
         race
+    }
+
+    #[test]
+    fn a_line_crossing_is_timed_from_the_update_that_raised_the_lap() {
+        let mut race = race();
+        let at = |time: &str, lap| RaceState {
+            recorded_at: format!("2025-11-09T17:{time}.000Z"),
+            lap_number: Some(lap),
+            ..update(44)
+        };
+        // Joined mid-session: lap 10 started before we were watching.
+        race.apply_timing(&at("00:00", 10)).unwrap();
+        assert_eq!(race.drivers[&44].lap_started_ms, None);
+        race.apply_timing(&at("01:31", 11)).unwrap();
+        let crossed = race.drivers[&44].lap_started_ms.expect("a crossing");
+        // A sector time on the same lap, or a resend, isn't a crossing.
+        race.apply_timing(&at("02:00", 11)).unwrap();
+        assert_eq!(race.drivers[&44].lap_started_ms, Some(crossed));
+        // The race clock follows the newest timestamp.
+        assert_eq!(race.clock_ms, Some(crossed + 29_000));
+        // A car's first count of 1 is its first crossing.
+        race.apply_timing(&RaceState {
+            lap_number: Some(1),
+            ..update(4)
+        })
+        .unwrap();
+        assert!(race.drivers[&4].lap_started_ms.is_some());
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub struct BoardRow {
     pub code: Option<String>,
     pub position: Option<u32>,
     pub lap_number: Option<u32>,
+    /// When the car last crossed the line (epoch ms, F1's clock).
+    pub lap_started_ms: Option<i64>,
     pub gap_to_leader_ms: Option<i64>,
     /// To the car directly ahead; `None` for the leader or an unknown gap.
     pub interval_ms: Option<i64>,
@@ -160,6 +162,10 @@ pub struct PredictionRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     pub generated_at_ms: u64,
+    /// "Now" on the race's own clock (epoch ms, the newest F1 timestamp
+    /// seen): the same speed as the race in a replay, unlike
+    /// `generated_at_ms`.
+    pub clock_ms: Option<i64>,
     /// The live race version this run used.
     pub state_version: u64,
     pub session_id: Option<i64>,
@@ -236,6 +242,8 @@ pub struct RunInputs {
     pub weather: Option<Weather>,
     pub driver_flags: Vec<RaceControl>,
     pub chequered: bool,
+    /// The race's own clock (`LiveRace::clock_ms`).
+    pub clock_ms: Option<i64>,
     /// Cars dashboard viewers are watching, for the strategy comparison
     /// (set by the caller; empty from `from_live`).
     pub watched: Vec<u32>,
@@ -253,6 +261,7 @@ impl RunInputs {
                     code: live.code(n).map(str::to_owned),
                     position: d.position,
                     lap_number: d.lap_number,
+                    lap_started_ms: d.lap_started_ms,
                     gap_to_leader_ms: d.gap_to_leader_ms,
                     interval_ms: None,
                     compound: d.compound.clone(),
@@ -344,6 +353,7 @@ impl RunInputs {
                 .filter_map(|&n| live.driver_flag(n).cloned())
                 .collect(),
             chequered: live.chequered(),
+            clock_ms: live.clock_ms,
             watched: Vec::new(),
         }
     }
@@ -486,6 +496,7 @@ pub fn board_record(
         kind: "board",
         paused,
         generated_at_ms: now_ms(),
+        clock_ms: inputs.clock_ms,
         state_version: inputs.version,
         session_id: inputs.session_id,
         event_name: inputs.event_name,
@@ -589,6 +600,7 @@ pub fn run_once(
         kind: "prediction",
         paused: None,
         generated_at_ms: now_ms(),
+        clock_ms: inputs.clock_ms,
         state_version: inputs.version,
         session_id: inputs.session_id,
         event_name: inputs.event_name,
