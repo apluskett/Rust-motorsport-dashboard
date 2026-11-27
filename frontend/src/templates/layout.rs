@@ -146,8 +146,10 @@ function chosenCar() {
 /// only ever speed the clock up or slow it down, within limits; it never
 /// runs backwards.
 ///
-/// Cars placed by gap (no position feed) glide to each new place over
-/// about the time since the last update. Cars missing from an update
+/// Cars placed from timing (no position feed) come with a trail too, made
+/// up by the bridge along the track on the race clock, so they play back
+/// the same way. Cars with no trail at all (placed by gap) glide to each
+/// new place over about the time since the last update. Cars missing from an update
 /// (retired, off track) are removed; new ones appear where they first are.
 const CAR_MAP_JS: &str = r#"
 (function () {

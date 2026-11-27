@@ -1444,16 +1444,22 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
                 });
             }
 
-            let progress = match lap_progress(record, r, leader_lap_s) {
-                Some(progress) => progress,
-                None => {
-                    if record.session_type.as_deref() != Some("R") {
-                        return None;
-                    }
-                    let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
-                    (leader_progress - gap_s / leader_lap_s).rem_euclid(1.0)
-                }
-            };
+            if let (Some(now), Some(progress)) =
+                (record.clock_ms, lap_progress(record, r, leader_lap_s))
+            {
+                // A made-up trail along the track, on the race clock, so
+                // the page plays these cars back just as it plays live
+                // positions: smoothly, a moment behind, following the
+                // corners rather than cutting across them.
+                let mut car = TrackCar::at_progress(track, r.driver_number, &label, progress, role);
+                car.trail = synthetic_trail(r, now, leader_lap_s, track);
+                return Some(car);
+            }
+            if record.session_type.as_deref() != Some("R") {
+                return None;
+            }
+            let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
+            let progress = (leader_progress - gap_s / leader_lap_s).rem_euclid(1.0);
             Some(TrackCar::at_progress(
                 track,
                 r.driver_number,
@@ -1499,7 +1505,44 @@ const EASE_FROM: f64 = 0.95;
 /// paces it, else its best, else `typical_lap_s`. Never reaches 1: the
 /// line is crossed when timing says so.
 fn lap_progress(record: &Record, row: &BoardRow, typical_lap_s: f64) -> Option<f64> {
-    let elapsed_s = (record.clock_ms? - row.lap_started_ms?) as f64 / 1000.0;
+    lap_progress_at(row, record.clock_ms?, typical_lap_s)
+}
+
+/// Spacing and length of a timing-placed car's made-up trail: the same as
+/// the backend keeps for live positions (`TRAIL_MS`).
+const SYNTHETIC_STEP_MS: i64 = 250;
+const SYNTHETIC_SPAN_MS: i64 = 4_000;
+
+/// Where a timing-placed car was every `SYNTHETIC_STEP_MS` over the last
+/// `SYNTHETIC_SPAN_MS` of race time, oldest first, as `[epoch ms, x, y]`
+/// on the outline's axes. Only since it crossed the line: before that it
+/// was on its previous lap, which an earlier update's trail already gave.
+/// Steps are on whole multiples of the step, so consecutive updates give
+/// the same sample times and the page doesn't see a car jitter.
+fn synthetic_trail(
+    row: &BoardRow,
+    now_ms: i64,
+    typical_lap_s: f64,
+    track: &TrackOutline,
+) -> Vec<[f64; 3]> {
+    let Some(started) = row.lap_started_ms else {
+        return Vec::new();
+    };
+    let newest = now_ms - now_ms.rem_euclid(SYNTHETIC_STEP_MS);
+    (0..=SYNTHETIC_SPAN_MS / SYNTHETIC_STEP_MS)
+        .rev()
+        .map(|k| newest - k * SYNTHETIC_STEP_MS)
+        .filter(|&at| at >= started)
+        .filter_map(|at| {
+            let [x, y] = track.point_at(lap_progress_at(row, at, typical_lap_s)?);
+            Some([at as f64, x, y])
+        })
+        .collect()
+}
+
+/// `lap_progress` at a given moment on the race clock.
+fn lap_progress_at(row: &BoardRow, now_ms: i64, typical_lap_s: f64) -> Option<f64> {
+    let elapsed_s = (now_ms - row.lap_started_ms?) as f64 / 1000.0;
     let lap_s = row
         .last_lap_time_ms
         .or(row.best_lap_ms)
@@ -2072,6 +2115,34 @@ mod tests {
             place(&overdue.cars_on_track[0]),
             place(&overdue.cars_on_track[2])
         );
+    }
+
+    #[test]
+    fn timing_placed_cars_get_a_trail_along_the_track_for_smooth_playback() {
+        let track = interlagos();
+        // 45 s into NOR's lap, 1 s into a crossing for HUL's next lap.
+        let view = timing_only(1_045_100);
+        let nor = &view.cars_on_track[0];
+        let times: Vec<f64> = nor.trail.iter().map(|s| s[0]).collect();
+        // Every 250 ms over the last 4 s of race time, oldest first, on
+        // whole steps so the next update repeats the same times.
+        assert_eq!(times.len(), 17);
+        assert_eq!(times.first(), Some(&1_041_000.0));
+        assert_eq!(times.last(), Some(&1_045_000.0));
+        assert!(times.windows(2).all(|w| w[1] - w[0] == 250.0));
+        // Along the track (not a straight line), ending where it's drawn.
+        let [_, x, y] = nor.trail[nor.trail.len() - 1];
+        assert_eq!([x, y], track.point_at(45.0 / 90.0));
+        let [_, x0, y0] = nor.trail[0];
+        assert_eq!([x0, y0], track.point_at(41.0 / 90.0));
+
+        // Only since the car crossed the line.
+        let just_crossed = timing_only(1_011_100);
+        let hul = &just_crossed.cars_on_track[2];
+        assert!(hul.trail.iter().all(|s| s[0] >= 1_010_000.0));
+        assert_eq!(hul.trail.len(), 5);
+        // A car whose crossing we never saw (placed by gap) has none.
+        assert!(view.cars_on_track[1].trail.is_empty());
     }
 
     #[test]
