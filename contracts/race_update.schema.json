@@ -26,7 +26,8 @@
         "car_positions",
         "heartbeat",
         "race_control",
-        "weather"
+        "weather",
+        "track_outline"
       ]
     },
     "seq": {
@@ -150,6 +151,22 @@
         "properties": {
           "payload": {
             "$ref": "#/$defs/weather"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "track_outline"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/trackOutline"
           }
         }
       }
@@ -601,6 +618,69 @@
           ],
           "minimum": 0,
           "maximum": 360
+        }
+      }
+    },
+    "trackOutline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "season",
+        "event_name",
+        "circuit",
+        "circuit_key",
+        "source",
+        "points"
+      ],
+      "properties": {
+        "season": {
+          "type": "integer",
+          "minimum": 1950,
+          "maximum": 2100
+        },
+        "event_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "circuit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circuit_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "points": {
+          "type": "array",
+          "minItems": 20,
+          "maxItems": 20000,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              {
+                "type": "integer",
+                "minimum": -1000000,
+                "maximum": 1000000
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": false
+          }
         }
       }
     }

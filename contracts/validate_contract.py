@@ -56,6 +56,7 @@ def main():
     car_positions = load("car_positions")
     race_control = load("race_control")
     weather = load("weather")
+    track_outline = load("track_outline")
 
     # (description, message, should_be_accepted)
     cases = [
@@ -140,6 +141,28 @@ def main():
         ("weather with unknown readings", with_payload(weather, air_temp_c=None, rainfall=None), True),
         ("humidity over 100%", with_payload(weather, humidity_pct=140), False),
         ("rainfall as a string", with_payload(weather, rainfall="0"), False),
+        ("valid track_outline", track_outline, True),
+        (
+            "track_outline with unknown circuit",
+            with_payload(track_outline, circuit=None, circuit_key=None),
+            True,
+        ),
+        (
+            "track_outline too short to be a lap",
+            with_payload(track_outline, points=track_outline["payload"]["points"][:5]),
+            False,
+        ),
+        (
+            "track_outline point with three coordinates",
+            with_payload(track_outline, points=[[1, 2, 3]] * 30),
+            False,
+        ),
+        (
+            "track_outline points as floats",
+            with_payload(track_outline, points=[[1.5, 2.0]] * 30),
+            False,
+        ),
+        ("track_outline without a source", without(track_outline, "source"), False),
     ]
 
     failures = 0

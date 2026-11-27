@@ -58,7 +58,7 @@ Every message is a JSON object with a `type` discriminator:
 | Field | Type | Notes |
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
-| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, `race_control`, `weather`, or `heartbeat`. |
+| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, `race_control`, `weather`, `track_outline`, or `heartbeat`. |
 | `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
@@ -389,6 +389,48 @@ Every reading is a number (or `rainfall` a boolean), or `null` when F1
 didn't send it or sent something unreadable. Ingestion sends `weather`
 when the reading changes, and again after `session_start` on every new
 connection. Each replaces the last; there is no history.
+
+### `track_outline`
+
+The circuit's shape, for the dashboard's track map: one clean lap of one
+car, from an earlier session at the same circuit in F1's archive
+(`ingestion/src/Ingestion/track_outline.py`). Added after v1 shipped; as a
+new `type` it does not bump `v`.
+
+```json
+{
+  "v": 1,
+  "type": "track_outline",
+  "seq": 4,
+  "sent_at": "2026-10-11T11:07:38.120Z",
+  "payload": {
+    "season": 2026,
+    "event_name": "Singapore Grand Prix",
+    "circuit": "Singapore",
+    "circuit_key": 61,
+    "source": "F1 archive: 2026 Singapore Grand Prix Qualifying, car 3, 91.1 s lap",
+    "points": [[-1580, 1203], [-1012, 2288], "... 20 to 20000 points"]
+  }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `season`, `event_name` | integer, string | The session's, as in `session_start`: the dashboard matches the outline to the race by these. |
+| `circuit` | string or null | F1's short circuit name. |
+| `circuit_key` | integer or null | F1's own circuit id (`SessionInfo.Meeting.Circuit.Key`). |
+| `source` | string | Where the lap came from, shown nowhere but kept for citing. |
+| `points` | array of `[x, y]` integers | F1's own position coordinates (decimetres), the same as `car_positions`, starting at the start/finish line in the direction of travel. |
+
+Ingestion sends it once per event, after `session_start`, and again after
+every later `session_start` (a new session or a new connection). With no
+F1 account, no network, or no earlier session in the archive, it isn't
+sent; the dashboard then learns the map from `car_positions` instead.
+
+**[decision] Raw coordinates, not a drawing.** The points are the feed's
+own coordinates, unrotated, so a car's `car_positions` sample is on the
+outline with no alignment step. Turning the map to fit the panel is the
+frontend's business.
 
 ### `heartbeat`
 
