@@ -477,3 +477,25 @@ the format and the explanation requirement.
   shows air/track temperature and the rest of the weather. Lap moved beside
   the circuit name; corner numbers and the tyre stat removed
 - **PR:** TBD
+
+## Top bar: the settings gear stays put — frontend dashboard.css
+- **Source:** Claude (Claude Code), at Alex's request
+- **What it's for:** The gear is pinned to the bar's last grid column, and a
+  green flag keeps its (empty) cell instead of `display: none`. Before, the
+  flag leaving the grid pulled the gear one column left, so in a replay,
+  where flags come and go, the gear jumped about
+- **PR:** TBD
+
+## Track maps for any circuit — frontend track_builder.rs, track.rs (from_points), bridge.rs
+- **Source:** Claude (Claude Code), at Alex's request. Principal-axis
+  rotation is the textbook 2×2 covariance angle, ½·atan2(2σxy, σxx − σyy)
+- **What it's for:** A circuit with no committed outline gets one learned from
+  the session's own position feed: a car's trail from one line crossing (its
+  lap count ticks over) to the next, while it stays on track and out of the
+  pits, with no hole over 2 s, closing into a 2–8 km loop. A fast replay with
+  holes uses the least gappy of its first 3 rough laps. Turned so the long
+  side runs across the panel; cars use the same rotation, so they run along
+  it. Checked against the committed Interlagos outline using the recorded
+  2025 São Paulo records: mean 4.4 m, worst 19 m from FastF1's line. Learned
+  maps last for the life of the frontend process, one per event name
+- **PR:** TBD

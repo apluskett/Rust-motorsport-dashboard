@@ -523,7 +523,8 @@ struct Record {
     lap: u32,
 
     total_laps: Option<u32>,
-    /// "São Paulo Grand Prix": picks the track map (`track::for_event`).
+    /// "São Paulo Grand Prix": picks the track map (`track::for_event`),
+    /// or names the one `track_builder` learns for it.
     event_name: Option<String>,
     session_type: Option<String>,
     /// `green`, `safety_car`, ... (the backend's `FlagState`).
@@ -783,6 +784,23 @@ fn render_for(json: &str, focus: Option<u32>) -> Option<(String, Option<&'static
 
     if record.kind != "prediction" && record.kind != "board" {
         return None;
+    }
+
+    // Learn the circuit from the cars when there's no committed outline,
+    // before drawing, so the update that completes the lap has the map.
+    if let Some(event) = record.event_name.as_deref() {
+        crate::track_builder::observe(
+            event,
+            record
+                .board
+                .iter()
+                .map(|r| crate::track_builder::CarSample {
+                    number: r.driver_number,
+                    lap: r.lap_number,
+                    racing: !r.retired && !r.in_pit && r.on_track != Some(false),
+                    trail: &r.trail,
+                }),
+        );
     }
 
     refocus(&mut record, focus);

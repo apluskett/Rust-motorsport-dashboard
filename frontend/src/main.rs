@@ -14,6 +14,7 @@ mod replay;
 mod routes;
 mod templates;
 mod track;
+mod track_builder;
 mod view;
 mod ws_test;
 

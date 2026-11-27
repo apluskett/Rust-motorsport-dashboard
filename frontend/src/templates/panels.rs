@@ -120,7 +120,7 @@ pub fn track_map(view: &DashboardView) -> Markup {
                     h2.label { "Track map & on-track positions" }
                     span.label { (super::header::lap(view)) }
                 }
-                p.label { "No track map for this circuit yet." }
+                p.label { "No track map for this circuit yet: it draws itself once a car has run a full lap." }
                 (car_feed(view))
             }
         };
