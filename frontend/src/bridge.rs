@@ -531,6 +531,10 @@ struct Record {
     lap: u32,
 
     total_laps: Option<u32>,
+    /// "Now" on the race's own clock (epoch ms): with each car's
+    /// `lap_started_ms`, how far round its lap it is.
+    #[serde(default)]
+    clock_ms: Option<i64>,
     /// "São Paulo Grand Prix": picks the track map (`track::for_event`),
     /// or names the one `track_builder` learns for it.
     event_name: Option<String>,
@@ -707,6 +711,9 @@ struct BoardRow {
     position: Option<u32>,
     #[serde(default)]
     lap_number: Option<u32>,
+    /// When it last crossed the line (epoch ms, the race's clock).
+    #[serde(default)]
+    lap_started_ms: Option<i64>,
     gap_to_leader_ms: Option<i64>,
     #[serde(default)]
     interval_ms: Option<i64>,
@@ -1381,23 +1388,29 @@ fn field_predictions(record: &Record) -> Vec<PlacePrediction> {
 }
 
 /// Dots on the track map. A car with a live position (`car_positions`) is
-/// drawn exactly there. One without (no position feed, e.g. an older
-/// recording) is placed by its gap to the leader as a fraction of a lap
-/// behind him, with the leader at the start/finish line: spacing is real,
-/// where the pack is on the circuit is not. That fallback is races only:
-/// in practice and qualifying the gap is to the fastest lap, not a place on
-/// track. Cars out of the race (retired, stopped, F1 says off track, or no
-/// position at all) are left off, as are cars in the pit lane or garage
-/// (F1 still says "on track" there, so they'd pile up at the pit building;
-/// the tower shows them as PIT) and lapped cars with no live position.
+/// drawn exactly there. One without (no position feed, e.g. a recording
+/// made from timing only) is placed by how far round its lap it is: the
+/// race clock's time since it last crossed the line, over its last lap
+/// time. It stops just short of the line until timing says it crossed, so
+/// a slow lap waits instead of running on into the next one. A car whose
+/// last crossing we didn't see (we joined mid-lap) is placed in a race by
+/// its gap behind the leader, a fraction of a lap behind him: spacing is
+/// real, and the field moves with the leader once his crossing is known.
+/// That fallback is races only: in practice and qualifying the gap is to
+/// the fastest lap, not a place on track. Cars out of the race (retired,
+/// stopped, F1 says off track, or no position at all) are left off, as are
+/// cars in the pit lane or garage (F1 still says "on track" there, so
+/// they'd pile up at the pit building; the tower shows them as PIT) and
+/// lapped cars with no live position.
 fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
-    let leader_lap_s = record
-        .board
-        .iter()
-        .find(|r| r.position == Some(1))
+    let leader = record.board.iter().find(|r| r.position == Some(1));
+    let leader_lap_s = leader
         .and_then(|r| r.last_lap_time_ms)
         .filter(|&ms| ms > 0)
         .map_or(DEFAULT_LAP_S, |ms| ms as f64 / 1000.0);
+    let leader_progress = leader
+        .and_then(|r| lap_progress(record, r, leader_lap_s))
+        .unwrap_or(0.0);
 
     record
         .board
@@ -1430,11 +1443,16 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
                 });
             }
 
-            if record.session_type.as_deref() != Some("R") {
-                return None;
-            }
-            let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
-            let progress = (-gap_s / leader_lap_s).rem_euclid(1.0);
+            let progress = match lap_progress(record, r, leader_lap_s) {
+                Some(progress) => progress,
+                None => {
+                    if record.session_type.as_deref() != Some("R") {
+                        return None;
+                    }
+                    let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
+                    (leader_progress - gap_s / leader_lap_s).rem_euclid(1.0)
+                }
+            };
             Some(TrackCar::at_progress(
                 track,
                 r.driver_number,
@@ -1444,6 +1462,22 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
             ))
         })
         .collect()
+}
+
+/// Furthest round a lap a car is drawn before timing says it crossed.
+const MAX_LAP_PROGRESS: f64 = 0.985;
+
+/// How far round its lap (0–1) a car is, from the race clock and when it
+/// last crossed the line; `None` when either is unknown. Its last lap time
+/// paces it, else its best, else the leader's.
+fn lap_progress(record: &Record, row: &BoardRow, leader_lap_s: f64) -> Option<f64> {
+    let elapsed_s = (record.clock_ms? - row.lap_started_ms?) as f64 / 1000.0;
+    let lap_s = row
+        .last_lap_time_ms
+        .or(row.best_lap_ms)
+        .filter(|&ms| ms > 0)
+        .map_or(leader_lap_s, |ms| ms as f64 / 1000.0);
+    Some((elapsed_s / lap_s).clamp(0.0, MAX_LAP_PROGRESS))
 }
 
 #[cfg(test)]
@@ -1955,6 +1989,50 @@ mod tests {
         );
         // Lapped BOR (no gap, no position) is left off.
         assert_eq!(view.cars_on_track.len(), 2);
+    }
+
+    /// A race with no position feed at `clock_ms`: NOR crossed the line at
+    /// 1 000 000 on 90 s laps; ANT 2 s behind, crossing unknown (joined
+    /// mid-lap); HUL crossed at 1 010 000 on 100 s laps.
+    fn timing_only(clock_ms: i64) -> DashboardView {
+        let board = format!(
+            r#"{{"type": "board", "lap": 20, "total_laps": 71, "session_type": "R",
+            "event_name": "São Paulo Grand Prix", "clock_ms": {clock_ms},
+            "board": [
+              {{"driver_number": 4, "code": "NOR", "position": 1, "gap_to_leader_ms": 0,
+               "lap_started_ms": 1000000, "last_lap_time_ms": 90000}},
+              {{"driver_number": 12, "code": "ANT", "position": 2, "gap_to_leader_ms": 2000,
+               "last_lap_time_ms": 90000}},
+              {{"driver_number": 27, "code": "HUL", "position": 3, "gap_to_leader_ms": 9000,
+               "lap_started_ms": 1010000, "last_lap_time_ms": 100000}}],
+            "predictions": [], "focus": null}}"#
+        );
+        to_view(&serde_json::from_str(&board).unwrap())
+    }
+
+    #[test]
+    fn without_positions_cars_drive_round_on_the_race_clock() {
+        let track = interlagos();
+        let half = timing_only(1_045_000);
+        let [nor, ant, hul] = [0, 1, 2].map(|i| place(&half.cars_on_track[i]));
+        // 45 s into a 90 s lap: half way round.
+        assert_eq!(nor, track.point_at(0.5));
+        // Crossing unknown: 2 s behind the leader.
+        assert_eq!(ant, track.point_at(0.5 - 2.0 / 90.0));
+        // 35 s into a 100 s lap.
+        assert_eq!(hul, track.point_at(0.35));
+
+        // 30 s later everyone has moved on.
+        let later = timing_only(1_075_000);
+        assert_eq!(place(&later.cars_on_track[0]), track.point_at(75.0 / 90.0));
+        assert_ne!(place(&later.cars_on_track[1]), ant);
+
+        // Overdue at the line: waits there until timing says it crossed.
+        let overdue = timing_only(1_200_000);
+        assert_eq!(
+            place(&overdue.cars_on_track[0]),
+            track.point_at(MAX_LAP_PROGRESS)
+        );
     }
 
     #[test]
