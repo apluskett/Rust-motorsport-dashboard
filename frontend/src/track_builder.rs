@@ -1,14 +1,23 @@
-//! Track maps for any circuit, drawn from the cars themselves.
+//! Track maps for any circuit.
 //!
 //! The committed outlines (`static/tracks/`, made offline with FastF1)
-//! only cover the circuits someone built one for. For every other circuit
-//! the map is learned from the session's own position feed: each car's
-//! trail of `[epoch ms, x, y]` samples is recorded from the moment its lap
-//! count ticks over (it crossed the line) until it ticks over again. That
-//! one lap, in F1's own coordinates, *is* the circuit, starting at the
-//! start/finish line in the direction of travel. Because the outline is
-//! made from the same coordinates the cars' dots are drawn in, the cars
-//! always run along it, at any circuit, live or replayed.
+//! only cover the circuits someone built one for. For every other circuit:
+//!
+//! 1. Ingestion sends a `track_outline` (one clean lap from an earlier
+//!    session in F1's archive) right after `session_start`; the backend
+//!    passes it on and [`register`] keeps it. The map is there from the
+//!    first update, even for a recording with no car positions.
+//! 2. Without one (no F1 account, offline, a new layout), the map is
+//!    learned from the session's own position feed (below).
+//!
+//! Either way the outline is one lap in F1's own coordinates, starting at
+//! the start/finish line in the direction of travel: the same coordinates
+//! the cars' dots are drawn in, so the cars always run along it, at any
+//! circuit, live or replayed.
+//!
+//! Learning: each car's trail of `[epoch ms, x, y]` samples is recorded
+//! from the moment its lap count ticks over (it crossed the line) until it
+//! ticks over again.
 //!
 //! A lap only counts if the car stayed on track and out of the pits the
 //! whole way, the samples have no long holes (a fast replay can skip
@@ -51,9 +60,66 @@ pub struct CarSample<'a> {
     pub trail: &'a [[f64; 3]],
 }
 
-/// The outline learned for an event, once there is one.
+/// The outline for an event from ingestion's `track_outline`, else the
+/// one learned from positions, once there is one.
 pub fn learned(event_name: &str) -> Option<&'static TrackOutline> {
     circuits().get(event_name)?.outline
+}
+
+/// A `track_outline` frame from the backend (`TrackOutline::frame`).
+#[derive(serde::Deserialize)]
+struct OutlineFrame {
+    #[serde(rename = "type")]
+    kind: String,
+    event_name: String,
+    #[serde(default)]
+    source: Option<String>,
+    points: Vec<[f64; 2]>,
+}
+
+/// Keep the outline in a backend `track_outline` frame as its event's map.
+/// `false` for any other message. Ingestion resends it after every
+/// `session_start` and each viewer's socket gets it too, so a repeat for
+/// an event that already has one changes nothing. Beats a learned map; a
+/// committed outline beats both.
+pub fn register(json: &str) -> bool {
+    let Ok(frame) = serde_json::from_str::<OutlineFrame>(json) else {
+        return false;
+    };
+    if frame.kind != "track_outline" {
+        return false;
+    }
+    if track::committed_for_event(&frame.event_name).is_some() {
+        return true;
+    }
+    let mut circuits = circuits();
+    let circuit = circuits.entry(frame.event_name.clone()).or_default();
+    if circuit.from_archive {
+        return true;
+    }
+    // Named as a learned map would be, so a page already showing one
+    // isn't reloaded for the same circuit.
+    let name = circuit
+        .outline
+        .map(|o| o.circuit.clone())
+        .unwrap_or_else(|| circuit_name(&frame.event_name));
+    match outline_from_lap(name, &frame.points) {
+        Ok(outline) => {
+            println!(
+                "Track map for {} from ingestion: {} points, {:.2} km ({})",
+                frame.event_name,
+                outline.points.len(),
+                outline.lap_length() / 10_000.0,
+                frame.source.as_deref().unwrap_or("no source"),
+            );
+            circuit.outline = Some(Box::leak(Box::new(outline)));
+            circuit.from_archive = true;
+            circuit.cars.clear();
+            circuit.rough.clear();
+        }
+        Err(error) => eprintln!("Track outline for {} unusable: {error}", frame.event_name),
+    }
+    true
 }
 
 /// Feed one backend record's cars to the builder for `event_name`.
@@ -137,6 +203,8 @@ struct Circuit {
     /// Complete laps with holes in, kept in case no clean lap comes.
     rough: Vec<Lap>,
     outline: Option<&'static TrackOutline>,
+    /// `outline` came from ingestion's `track_outline`, not from laps.
+    from_archive: bool,
 }
 
 /// One car's lap in progress.
@@ -392,5 +460,53 @@ mod tests {
             })
             .collect();
         assert!(!is_a_lap(&tiny));
+    }
+
+    /// The contract's example outline as the backend sends it, for `event`.
+    fn outline_frame(event: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/examples");
+        let message: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{dir}/track_outline.json")).unwrap(),
+        )
+        .unwrap();
+        let mut frame = message["payload"].clone();
+        frame["type"] = "track_outline".into();
+        frame["event_name"] = event.into();
+        frame.to_string()
+    }
+
+    #[test]
+    fn an_outline_from_ingestion_is_the_map_at_once_and_beats_a_learned_one() {
+        let event = "Test Outline Grand Prix";
+        assert!(learned(event).is_none());
+        assert!(register(&outline_frame(event)));
+        let map = learned(event).expect("registered");
+        assert_eq!(map.circuit, "Test Outline");
+        assert_eq!(
+            track::for_event(event).map(|t| t.points.len()),
+            Some(map.points.len())
+        );
+        // Resent (every session_start, every viewer): the same map, kept.
+        assert!(register(&outline_frame(event)));
+        assert!(std::ptr::eq(learned(event).unwrap(), map));
+        // A car's raw place lands on the outline's own point.
+        let raw: serde_json::Value = serde_json::from_str(&outline_frame(event)).unwrap();
+        let [x, y] = [
+            raw["points"][7][0].as_f64().unwrap(),
+            raw["points"][7][1].as_f64().unwrap(),
+        ];
+        assert!(distance(map.feed_point(x, y), map.points[7]) < 1e-6);
+    }
+
+    #[test]
+    fn records_and_committed_circuits_are_not_registered() {
+        assert!(!register(r#"{"type":"board","lap":3}"#));
+        assert!(!register("not json"));
+        // Interlagos has a committed FastF1 outline: that one stays.
+        assert!(register(&outline_frame("São Paulo Grand Prix")));
+        assert!(std::ptr::eq(
+            track::for_event("São Paulo Grand Prix").unwrap(),
+            track::interlagos()
+        ));
     }
 }

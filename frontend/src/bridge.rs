@@ -180,6 +180,11 @@ async fn run(url: String, live: Live) {
                     tokio::select! {
                         message = stream.next() => match message {
                             Some(Ok(BackendMessage::Text(text))) => {
+                                // The circuit's map: kept, and drawn by the
+                                // next record's page (its data-circuit changes).
+                                if crate::track_builder::register(text.as_str()) {
+                                    continue;
+                                }
                                 // Only dashboard records go out; their HTML is
                                 // made per browser, for its own car.
                                 if let Some((_, track)) = render_with_track(text.as_str()) {
@@ -459,6 +464,9 @@ pub async fn serve_replay(mut socket: WebSocket, url: String) {
         tokio::select! {
             message = upstream.next() => match message {
                 Some(Ok(BackendMessage::Text(text))) => {
+                    if crate::track_builder::register(text.as_str()) {
+                        continue;
+                    }
                     if let Some((html, _)) = render_for(text.as_str(), focus)
                         && socket.send(Message::Text(html.into())).await.is_err()
                     {
