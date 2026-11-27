@@ -128,7 +128,10 @@ body {
    in the flag's colour. Green shows nothing. */
 .flag-state { font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
   font-size: 13px; max-width: 34ch; text-align: right; }
-.flag-state[data-flag="green"] { display: none; }
+/* Green keeps its (empty) grid cell: taking the flag out of the grid would
+   pull the gear one column left whenever the flag went green, so in a
+   replay, where flags come and go, the gear jumped about. */
+.flag-state[data-flag="green"] { visibility: hidden; }
 .top-bar:has(#flag-state[data-flag="red"]) { background: #d0021b; color: #fff; }
 .top-bar:has(#flag-state[data-flag="yellow"]),
 .top-bar:has(#flag-state[data-flag="safety-car"]),
@@ -344,6 +347,8 @@ body {
    normal panel colour: it isn't part of the flag. Negative margins take it
    to the bar's edges (the bar has 12px 16px padding and a 2px border). */
 .settings {
+  /* Always the bar's last column, whatever else is showing. */
+  grid-column: -2 / -1;
   position: relative;
   align-self: stretch;
   display: flex;
