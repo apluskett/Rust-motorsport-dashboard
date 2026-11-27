@@ -409,6 +409,7 @@ new `type` it does not bump `v`.
     "circuit": "Singapore",
     "circuit_key": 61,
     "source": "F1 archive: 2026 Singapore Grand Prix Qualifying, car 3, 91.1 s lap",
+    "lap_ms": 91100,
     "points": [[-1580, 1203], [-1012, 2288], "... 20 to 20000 points"]
   }
 }
@@ -420,6 +421,7 @@ new `type` it does not bump `v`.
 | `circuit` | string or null | F1's short circuit name. |
 | `circuit_key` | integer or null | F1's own circuit id (`SessionInfo.Meeting.Circuit.Key`). |
 | `source` | string | Where the lap came from, shown nowhere but kept for citing. |
+| `lap_ms` | integer or null, optional | How long that lap took. Paces cars with no position feed before they have a lap time of their own. |
 | `points` | array of `[x, y]` integers | F1's own position coordinates (decimetres), the same as `car_positions`, starting at the start/finish line in the direction of travel. |
 
 Ingestion sends it once per event, after `session_start`, and again after

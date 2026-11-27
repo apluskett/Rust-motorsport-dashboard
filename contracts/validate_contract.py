@@ -163,6 +163,8 @@ def main():
             False,
         ),
         ("track_outline without a source", without(track_outline, "source"), False),
+        ("track_outline without a lap time", without(track_outline, "lap_ms"), True),
+        ("track_outline lap time of 2 s", with_payload(track_outline, lap_ms=2000), False),
     ]
 
     failures = 0

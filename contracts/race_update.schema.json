@@ -681,6 +681,14 @@
             "maxItems": 2,
             "items": false
           }
+        },
+        "lap_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 10000,
+          "maximum": 600000
         }
       }
     }

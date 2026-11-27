@@ -9,6 +9,7 @@
     "circuit": "Singapore",
     "circuit_key": 61,
     "source": "F1 archive: 2026 Singapore Grand Prix Qualifying, car 3, 91.1 s lap",
+    "lap_ms": 91100,
     "points": [
       [731, 1753],
       [488, 3355],
