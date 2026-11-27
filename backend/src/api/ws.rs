@@ -1,6 +1,7 @@
 //! Browser-facing WebSocket: pushes every prediction to every client.
 //!
-//! On connect a client gets a `hello`, then the latest prediction (so a
+//! On connect a client gets a `hello`, then the circuit's `track_outline`
+//! if ingestion has sent one, then the latest prediction (so a
 //! dashboard opened mid-race isn't blank until the next run), then each new
 //! one as it is made. Messages are the JSON `PredictionRecord`s from
 //! `simulation/runner.rs`. The one thing a client may send is
@@ -49,9 +50,16 @@ async fn handle_browser_socket(mut socket: WebSocket, state: AppState) {
     // Subscribe before reading the latest, so nothing made in between is missed.
     let mut predictions = state.predictions.subscribe();
     let latest = state.latest_prediction.read().await.clone();
+    let outline = state.live.read().await.track_outline.clone();
 
     if !send_text(&mut socket, HELLO).await {
         return; // Client disconnected during the handshake.
+    }
+    // The circuit's outline first, so the first record draws its map.
+    if let Some(outline) = outline
+        && !send_text(&mut socket, &outline.frame()).await
+    {
+        return;
     }
     if let Some(latest) = latest
         && !send_text(&mut socket, &latest).await

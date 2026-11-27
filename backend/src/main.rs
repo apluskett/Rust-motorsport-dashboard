@@ -523,6 +523,24 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         }
                     }
 
+                    "track_outline" => {
+                        // The circuit's shape: kept with the race (a page
+                        // opened later gets it on connect) and sent to every
+                        // dashboard now. Not persisted or snapshotted.
+                        let applied = if session_id.is_none() {
+                            Err("session_not_started")
+                        } else {
+                            apply_track_outline(&state, message.payload).await
+                        };
+                        if let Err(reason) = applied {
+                            eprintln!("track_outline rejected for seq {seq}: {reason}");
+                            if !send_response(&mut socket, RaceResponse::nack(seq, reason)).await {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+
                     "heartbeat" => {}
 
                     unknown_type => {
@@ -588,6 +606,35 @@ fn apply_side_message(
         }
     };
     result.map_err(|_| "failed_validation")
+}
+
+/// A `track_outline` payload, parsed, validated, stored on the live race
+/// and broadcast to dashboards; the nack reason if not.
+async fn apply_track_outline(
+    state: &AppState,
+    payload: serde_json::Value,
+) -> Result<(), &'static str> {
+    use race_state::state::TrackOutline;
+    use race_state::validation::validate_track_outline;
+    let outline: TrackOutline = serde_json::from_value(payload).map_err(|_| "malformed")?;
+    validate_track_outline(&outline).map_err(|_| "failed_validation")?;
+    let frame = outline.frame();
+    println!(
+        "Track outline for {} {}: {} points ({})",
+        outline.season,
+        outline.event_name,
+        outline.points.len(),
+        outline.source
+    );
+    state
+        .live
+        .write()
+        .await
+        .apply_track_outline(outline)
+        .map_err(|_| "failed_validation")?;
+    // An error here only means no dashboard is connected.
+    let _ = state.predictions.send(frame.into());
+    Ok(())
 }
 
 /// Every route the backend serves. Separate from `main` so the integration

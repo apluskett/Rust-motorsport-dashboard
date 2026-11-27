@@ -85,19 +85,20 @@ pub async fn ws_handler(
 
 async fn serve(
     mut socket: WebSocket,
-    (latest, mut records, viewer): (
-        Option<std::sync::Arc<str>>,
+    (first, mut records, viewer): (
+        Vec<std::sync::Arc<str>>,
         tokio::sync::broadcast::Receiver<std::sync::Arc<str>>,
         crate::replays::Viewer,
     ),
 ) {
-    if let Some(latest) = latest
-        && socket
-            .send(Message::Text(latest.to_string().into()))
+    for message in first {
+        if socket
+            .send(Message::Text(message.to_string().into()))
             .await
             .is_err()
-    {
-        return;
+        {
+            return;
+        }
     }
     loop {
         tokio::select! {

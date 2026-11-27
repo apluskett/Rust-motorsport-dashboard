@@ -72,6 +72,8 @@ struct Replay {
     info: ReplayInfo,
     records: broadcast::Sender<Arc<str>>,
     latest: RwLock<Option<Arc<str>>>,
+    /// The circuit's `track_outline` frame, once the file has given one.
+    outline: RwLock<Option<Arc<str>>>,
     /// Viewers connected now.
     viewers: AtomicU64,
     /// Cars the viewers chose, for the strategy comparison.
@@ -255,6 +257,7 @@ impl Replays {
             info: info.clone(),
             records: broadcast::channel(16).0,
             latest: RwLock::new(None),
+            outline: RwLock::new(None),
             viewers: AtomicU64::new(0),
             watched: std::sync::Mutex::new(Vec::new()),
         });
@@ -289,17 +292,24 @@ impl Replays {
         Ok(info)
     }
 
-    /// Subscribe to a replay: the newest record (if any) and every later
-    /// one, plus a guard that counts the viewer while it's held.
+    /// Subscribe to a replay: what a new viewer needs first (the circuit's
+    /// outline and the newest record, when there are), every later message,
+    /// and a guard that counts the viewer while it's held.
     pub async fn watch(
         &self,
         id: u64,
-    ) -> Option<(Option<Arc<str>>, broadcast::Receiver<Arc<str>>, Viewer)> {
+    ) -> Option<(Vec<Arc<str>>, broadcast::Receiver<Arc<str>>, Viewer)> {
         let replay = Arc::clone(self.running.lock().await.get(&id)?);
         let receiver = replay.records.subscribe();
-        let latest = replay.latest.read().await.clone();
+        let first = [
+            replay.outline.read().await.clone(),
+            replay.latest.read().await.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         replay.viewers.fetch_add(1, Ordering::Relaxed);
-        Some((latest, receiver, Viewer(replay)))
+        Some((first, receiver, Viewer(replay)))
     }
 }
 
@@ -364,7 +374,13 @@ async fn play(replay: &Replay, messages: Vec<Timed>, settings: &RunnerSettings) 
             clock_ms = at;
         }
         while next < messages.len() && messages[next].at_ms.is_none_or(|at| at <= clock_ms) {
-            let _ = feed.apply(messages[next].message.clone());
+            if let Ok(Applied::TrackOutline) = feed.apply(messages[next].message.clone())
+                && let Some(outline) = &feed.live.track_outline
+            {
+                let frame: Arc<str> = Arc::from(outline.frame());
+                *replay.outline.write().await = Some(Arc::clone(&frame));
+                let _ = replay.records.send(frame);
+            }
             next += 1;
         }
         if feed.live.session_id != session_id {

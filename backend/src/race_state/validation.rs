@@ -1,4 +1,4 @@
-use super::state::{FlagScope, RaceControl, RaceState, Weather};
+use super::state::{FlagScope, RaceControl, RaceState, TrackOutline, Weather};
 
 /// A race-control flag says who or where it's for, and nothing impossible.
 pub fn validate_race_control(flag: &RaceControl) -> Result<(), String> {
@@ -60,5 +60,37 @@ pub fn validate_race_state(state: &RaceState) -> Result<(), String> {
         return Err("Lap time must be greater than 0".to_string());
     }
 
+    Ok(())
+}
+
+/// Longest and shortest believable lap of a track outline, decimetres
+/// (the shortest circuit, Monaco, is 3.3 km; the longest, Spa, 7.0 km).
+const MIN_OUTLINE_DM: f64 = 15_000.0;
+const MAX_OUTLINE_DM: f64 = 100_000.0;
+
+/// A `track_outline` that could be a lap of a circuit: 20 to 20 000
+/// points inside F1's coordinate range, closing into a loop of a
+/// believable length.
+pub fn validate_track_outline(outline: &TrackOutline) -> Result<(), String> {
+    let points = &outline.points;
+    if !(20..=20_000).contains(&points.len()) {
+        return Err("a track outline needs 20 to 20000 points".into());
+    }
+    if points
+        .iter()
+        .flatten()
+        .any(|c| !(-1_000_000..=1_000_000).contains(c))
+    {
+        return Err("track outline point out of range".into());
+    }
+    let step = |a: &[i64; 2], b: &[i64; 2]| ((a[0] - b[0]) as f64).hypot((a[1] - b[1]) as f64);
+    let length: f64 = points.windows(2).map(|w| step(&w[0], &w[1])).sum::<f64>()
+        + step(&points[points.len() - 1], &points[0]);
+    if !(MIN_OUTLINE_DM..=MAX_OUTLINE_DM).contains(&length) {
+        return Err(format!(
+            "track outline is {:.1} km round",
+            length / 10_000.0
+        ));
+    }
     Ok(())
 }

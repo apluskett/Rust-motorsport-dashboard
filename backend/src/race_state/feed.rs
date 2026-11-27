@@ -13,9 +13,12 @@ use std::collections::BTreeMap;
 
 use super::live::{LiveError, LiveRace};
 use super::state::{
-    CarPositions, RaceControl, RaceMessage, RaceState, SessionStart, TrackStatus, Weather,
+    CarPositions, RaceControl, RaceMessage, RaceState, SessionStart, TrackOutline, TrackStatus,
+    Weather,
 };
-use super::validation::{validate_race_control, validate_race_state, validate_weather};
+use super::validation::{
+    validate_race_control, validate_race_state, validate_track_outline, validate_weather,
+};
 
 /// What a message did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub enum Applied {
     Positions,
     RaceControl,
     Weather,
+    /// A track outline for this session's circuit (`LiveRace::track_outline`).
+    TrackOutline,
     Heartbeat,
 }
 
@@ -142,6 +147,15 @@ impl Feed {
                     .map_err(|e| FeedError::FailedValidation(format!("{e:?}")))?;
                 Ok(Applied::Weather)
             }
+            "track_outline" => {
+                let outline: TrackOutline =
+                    serde_json::from_value(message.payload).map_err(parse_err)?;
+                validate_track_outline(&outline).map_err(FeedError::FailedValidation)?;
+                self.live
+                    .apply_track_outline(outline)
+                    .map_err(FeedError::FailedValidation)?;
+                Ok(Applied::TrackOutline)
+            }
             "heartbeat" => Ok(Applied::Heartbeat),
             other => Err(FeedError::UnknownType(other.to_string())),
         }
@@ -216,5 +230,69 @@ mod tests {
         ));
         let v2 = session("x").replace(r#""v":1"#, r#""v":2"#);
         assert_eq!(feed.apply_line(&v2), Err(FeedError::UnsupportedVersion(2)));
+    }
+
+    /// The contract's example outline (Singapore), re-labelled for `event`.
+    fn outline(event: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/examples");
+        let mut message: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{dir}/track_outline.json")).unwrap(),
+        )
+        .unwrap();
+        message["payload"]["event_name"] = event.into();
+        message.to_string()
+    }
+
+    #[test]
+    fn a_track_outline_is_kept_for_its_event_only() {
+        let mut feed = Feed::default();
+        let vegas = "Las Vegas Grand Prix";
+        assert_eq!(
+            feed.apply_line(&outline(vegas)),
+            Err(FeedError::SessionNotStarted)
+        );
+        feed.apply_line(&session(vegas)).unwrap();
+        // For another event's circuit: refused.
+        assert!(matches!(
+            feed.apply_line(&outline("Qatar Grand Prix")),
+            Err(FeedError::FailedValidation(_))
+        ));
+        assert_eq!(feed.apply_line(&outline(vegas)), Ok(Applied::TrackOutline));
+        let kept = feed.live.track_outline.clone().expect("stored");
+        assert!(kept.points.len() >= 20);
+        assert!(
+            kept.frame()
+                .starts_with(r#"{"type":"track_outline","season":2026"#)
+        );
+
+        // Qualifying then the race at the same event: same circuit, kept.
+        let qualifying = session(vegas).replace(r#""session_type":"R""#, r#""session_type":"Q""#);
+        assert_eq!(
+            feed.apply_line(&qualifying),
+            Ok(Applied::Session { new: true })
+        );
+        assert!(feed.live.track_outline.is_some());
+        // Another event: gone.
+        feed.apply_line(&session("Qatar Grand Prix")).unwrap();
+        assert!(feed.live.track_outline.is_none());
+    }
+
+    #[test]
+    fn a_track_outline_must_be_a_believable_lap() {
+        let mut feed = Feed::default();
+        feed.apply_line(&session("Singapore Grand Prix")).unwrap();
+        let tiny: Vec<[i64; 2]> = (0..40).map(|i| [i, i % 2]).collect();
+        let mut message: serde_json::Value =
+            serde_json::from_str(&outline("Singapore Grand Prix")).unwrap();
+        message["payload"]["points"] = serde_json::json!(tiny);
+        assert!(matches!(
+            feed.apply_line(&message.to_string()),
+            Err(FeedError::FailedValidation(_))
+        ));
+        message["payload"]["points"] = serde_json::json!([[1, 2, 3]]);
+        assert!(matches!(
+            feed.apply_line(&message.to_string()),
+            Err(FeedError::Malformed(_))
+        ));
     }
 }

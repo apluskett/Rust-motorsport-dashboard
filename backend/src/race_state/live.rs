@@ -23,7 +23,7 @@ use chrono::DateTime;
 
 use super::state::{
     CarPosition, CarPositions, Flag, FlagScope, FlagState, RaceControl, RaceState, SessionStart,
-    SessionStatus, TrackStatus, Weather,
+    SessionStatus, TrackOutline, TrackStatus, Weather,
 };
 
 /// Clean laps kept per driver for estimating pace.
@@ -143,6 +143,9 @@ pub struct LiveRace {
     pub weather: Option<Weather>,
     /// Race-control flags this session as (epoch ms, flag), in time order.
     pub race_control: Vec<(i64, RaceControl)>,
+    /// The circuit's outline for the track map, from `track_outline`.
+    /// Kept across sessions of the same event (same circuit).
+    pub track_outline: Option<std::sync::Arc<TrackOutline>>,
     /// The newest F1 timestamp seen in any message: "now" on the race's
     /// own clock, so flags age correctly in a replay too.
     pub clock_ms: Option<i64>,
@@ -175,6 +178,14 @@ impl LiveRace {
             self.weather = None;
             self.race_control.clear();
             self.clock_ms = None;
+            // Another event is another circuit.
+            if self
+                .track_outline
+                .as_ref()
+                .is_some_and(|o| o.season != start.season || o.event_name != start.event_name)
+            {
+                self.track_outline = None;
+            }
         }
         if start.status == Some(SessionStatus::Started) {
             self.lights_out = true;
@@ -202,6 +213,21 @@ impl LiveRace {
             })
             .collect();
         self.version += 1;
+    }
+
+    /// Store the circuit's outline. Refused (`Err` with the reason) unless
+    /// it is for this session's event. Doesn't bump `version`: no number on
+    /// the board changes, and the outline goes to dashboards on its own.
+    pub fn apply_track_outline(&mut self, outline: TrackOutline) -> Result<(), String> {
+        let session = self.session.as_ref().ok_or("no session_start yet")?;
+        if session.season != outline.season || session.event_name != outline.event_name {
+            return Err(format!(
+                "outline is for {} {}, the session is {} {}",
+                outline.season, outline.event_name, session.season, session.event_name
+            ));
+        }
+        self.track_outline = Some(std::sync::Arc::new(outline));
+        Ok(())
     }
 
     /// Record a flag change. A change already recorded (ingestion resends
