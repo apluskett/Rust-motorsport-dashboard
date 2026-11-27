@@ -46,8 +46,12 @@ use crate::view::{
 /// Positions shown for "our car": the most likely few, in position order.
 const FOCUS_POSITIONS_SHOWN: usize = 3;
 
-/// Lap time assumed for spacing dots until a real one arrives.
-const DEFAULT_LAP_S: f64 = 75.0;
+/// Race pace over a qualifying lap: an outline's reference lap is usually
+/// a flying lap, a few percent quicker than the race runs.
+const RACE_PACE_FACTOR: f64 = 1.05;
+/// Average lap speed assumed with no lap time at all, decimetres a second
+/// (55 m/s, about 200 km/h).
+const ASSUMED_SPEED_DM_S: f64 = 550.0;
 
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
@@ -1404,10 +1408,7 @@ fn field_predictions(record: &Record) -> Vec<PlacePrediction> {
 /// lapped cars with no live position.
 fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
     let leader = record.board.iter().find(|r| r.position == Some(1));
-    let leader_lap_s = leader
-        .and_then(|r| r.last_lap_time_ms)
-        .filter(|&ms| ms > 0)
-        .map_or(DEFAULT_LAP_S, |ms| ms as f64 / 1000.0);
+    let leader_lap_s = typical_lap_s(record, track);
     let leader_progress = leader
         .and_then(|r| lap_progress(record, r, leader_lap_s))
         .unwrap_or(0.0);
@@ -1464,20 +1465,54 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
         .collect()
 }
 
-/// Furthest round a lap a car is drawn before timing says it crossed.
-const MAX_LAP_PROGRESS: f64 = 0.985;
+/// A lap time for a car with none of its own: the leader's last lap, else
+/// the fastest lap anyone has done, else the outline's reference lap at
+/// race pace, else the lap's length at an assumed speed. (A fixed guess
+/// was too quick for long laps: on Singapore's 98 s lap 1 every car ran
+/// out of lap and stacked up at the line.)
+fn typical_lap_s(record: &Record, track: &TrackOutline) -> f64 {
+    let positive = |ms: i64| (ms > 0).then_some(ms as f64 / 1000.0);
+    record
+        .board
+        .iter()
+        .find(|r| r.position == Some(1))
+        .and_then(|r| r.last_lap_time_ms)
+        .and_then(positive)
+        .or_else(|| {
+            record
+                .board
+                .iter()
+                .filter_map(|r| r.best_lap_ms.and_then(positive))
+                .min_by(f64::total_cmp)
+        })
+        .or_else(|| track.reference_lap_s.map(|s| s * RACE_PACE_FACTOR))
+        .unwrap_or_else(|| track.lap_length() / ASSUMED_SPEED_DM_S)
+}
+
+/// Where an overdue car (past its expected lap time, not yet over the
+/// line) slows down to: it eases from here towards the line instead of
+/// stopping, so overdue cars keep their order instead of stacking.
+const EASE_FROM: f64 = 0.95;
 
 /// How far round its lap (0–1) a car is, from the race clock and when it
 /// last crossed the line; `None` when either is unknown. Its last lap time
-/// paces it, else its best, else the leader's.
-fn lap_progress(record: &Record, row: &BoardRow, leader_lap_s: f64) -> Option<f64> {
+/// paces it, else its best, else `typical_lap_s`. Never reaches 1: the
+/// line is crossed when timing says so.
+fn lap_progress(record: &Record, row: &BoardRow, typical_lap_s: f64) -> Option<f64> {
     let elapsed_s = (record.clock_ms? - row.lap_started_ms?) as f64 / 1000.0;
     let lap_s = row
         .last_lap_time_ms
         .or(row.best_lap_ms)
         .filter(|&ms| ms > 0)
-        .map_or(leader_lap_s, |ms| ms as f64 / 1000.0);
-    Some((elapsed_s / lap_s).clamp(0.0, MAX_LAP_PROGRESS))
+        .map_or(typical_lap_s, |ms| ms as f64 / 1000.0);
+    let fraction = (elapsed_s / lap_s).max(0.0);
+    Some(if fraction <= EASE_FROM {
+        fraction
+    } else {
+        // Same position and speed at EASE_FROM, then ever slower.
+        let left = 1.0 - EASE_FROM;
+        1.0 - left * (-(fraction - EASE_FROM) / left).exp()
+    })
 }
 
 #[cfg(test)]
@@ -2027,12 +2062,39 @@ mod tests {
         assert_eq!(place(&later.cars_on_track[0]), track.point_at(75.0 / 90.0));
         assert_ne!(place(&later.cars_on_track[1]), ant);
 
-        // Overdue at the line: waits there until timing says it crossed.
+        // Overdue: eases towards the line, never over it, in order.
         let overdue = timing_only(1_200_000);
-        assert_eq!(
-            place(&overdue.cars_on_track[0]),
-            track.point_at(MAX_LAP_PROGRESS)
+        let nor = track.point_at(
+            1.0 - (1.0 - EASE_FROM) * (-(200.0 / 90.0 - EASE_FROM) / (1.0 - EASE_FROM)).exp(),
         );
+        assert_eq!(place(&overdue.cars_on_track[0]), nor);
+        assert_ne!(
+            place(&overdue.cars_on_track[0]),
+            place(&overdue.cars_on_track[2])
+        );
+    }
+
+    #[test]
+    fn with_no_lap_times_cars_are_paced_on_the_outline_lap_not_a_guess() {
+        let track = interlagos();
+        let board = r#"{"type": "board", "lap": 0, "session_type": "R",
+            "event_name": "São Paulo Grand Prix", "clock_ms": 1060000,
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1, "gap_to_leader_ms": 0,
+               "lap_started_ms": 1000000},
+              {"driver_number": 12, "code": "ANT", "position": 2, "gap_to_leader_ms": 800,
+               "lap_started_ms": 1000800}],
+            "predictions": [], "focus": null}"#;
+        let record: Record = serde_json::from_str(board).unwrap();
+        // Interlagos's committed outline has no reference lap: its length
+        // at 55 m/s.
+        let lap_s = track.lap_length() / ASSUMED_SPEED_DM_S;
+        assert_eq!(typical_lap_s(&record, track), lap_s);
+        let view = to_view(&record);
+        // 60 s into a 77 s lap. (Paced on a fixed 75 s guess, Singapore's
+        // 98 s lap 1 had every car at the line after 74 s.)
+        assert_eq!(place(&view.cars_on_track[0]), track.point_at(60.0 / lap_s));
+        assert_ne!(place(&view.cars_on_track[0]), place(&view.cars_on_track[1]));
     }
 
     #[test]

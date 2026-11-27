@@ -74,6 +74,8 @@ struct OutlineFrame {
     event_name: String,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    lap_ms: Option<f64>,
     points: Vec<[f64; 2]>,
 }
 
@@ -104,7 +106,8 @@ pub fn register(json: &str) -> bool {
         .map(|o| o.circuit.clone())
         .unwrap_or_else(|| circuit_name(&frame.event_name));
     match outline_from_lap(name, &frame.points) {
-        Ok(outline) => {
+        Ok(mut outline) => {
+            outline.reference_lap_s = frame.lap_ms.filter(|&ms| ms > 0.0).map(|ms| ms / 1000.0);
             println!(
                 "Track map for {} from ingestion: {} points, {:.2} km ({})",
                 frame.event_name,
@@ -482,6 +485,8 @@ mod tests {
         assert!(register(&outline_frame(event)));
         let map = learned(event).expect("registered");
         assert_eq!(map.circuit, "Test Outline");
+        // The example's lap took 91.1 s: it paces cars with no lap time.
+        assert_eq!(map.reference_lap_s, Some(91.1));
         assert_eq!(
             track::for_event(event).map(|t| t.points.len()),
             Some(map.points.len())

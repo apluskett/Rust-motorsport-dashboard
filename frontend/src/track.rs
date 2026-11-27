@@ -38,6 +38,10 @@ pub struct TrackOutline {
     pub corners: Vec<Corner>,
     /// Degrees the outline was rotated from F1's raw coordinates.
     pub rotation_deg: f64,
+    /// How long the lap the outline was taken from took, when known
+    /// (`track_outline`'s `lap_ms`): paces cars with no position feed
+    /// before they've set a lap time.
+    pub reference_lap_s: Option<f64>,
     /// `cumulative[i]` is the distance from the line to `points[i]`. One
     /// extra entry at the end is the full lap length, including the
     /// closing segment back to the line.
@@ -106,6 +110,7 @@ impl TrackOutline {
             points,
             corners: Vec::new(),
             rotation_deg,
+            reference_lap_s: None,
             cumulative,
         })
     }
