@@ -172,6 +172,10 @@ pub struct TrackOutline {
     pub circuit: Option<String>,
     pub circuit_key: Option<u32>,
     pub source: String,
+    /// How long that lap took: paces cars with no position feed before
+    /// they have a lap time of their own. Optional in the contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lap_ms: Option<u32>,
     pub points: Vec<[i64; 2]>,
 }
 

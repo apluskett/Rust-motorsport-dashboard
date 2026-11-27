@@ -72,6 +72,12 @@ const MAX_OUTLINE_DM: f64 = 100_000.0;
 /// points inside F1's coordinate range, closing into a loop of a
 /// believable length.
 pub fn validate_track_outline(outline: &TrackOutline) -> Result<(), String> {
+    if outline
+        .lap_ms
+        .is_some_and(|ms| !(10_000..=600_000).contains(&ms))
+    {
+        return Err("track outline lap time out of range".into());
+    }
     let points = &outline.points;
     if !(20..=20_000).contains(&points.len()) {
         return Err("a track outline needs 20 to 20000 points".into());
