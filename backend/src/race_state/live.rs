@@ -998,19 +998,31 @@ mod tests {
             ..flag_for(0, flag, at)
         };
         let mut quali = race();
-        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:00:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&track(Flag::Green, "2025-11-09T17:00:00.000Z"))
+            .unwrap();
         assert!(!quali.chequered(), "Q1 running");
-        quali.apply_race_control(&track(Flag::Chequered, "2025-11-09T17:18:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&track(Flag::Chequered, "2025-11-09T17:18:00.000Z"))
+            .unwrap();
         assert!(quali.chequered(), "end of Q1");
         // A car's own flag in between changes nothing.
-        quali.apply_race_control(&flag_for(4, Flag::Blue, "2025-11-09T17:19:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&flag_for(4, Flag::Blue, "2025-11-09T17:19:00.000Z"))
+            .unwrap();
         assert!(quali.chequered());
-        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:25:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&track(Flag::Green, "2025-11-09T17:25:00.000Z"))
+            .unwrap();
         assert!(!quali.chequered(), "Q2 started");
-        quali.apply_race_control(&track(Flag::Chequered, "2025-11-09T17:40:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&track(Flag::Chequered, "2025-11-09T17:40:00.000Z"))
+            .unwrap();
         assert!(quali.chequered(), "end of Q2");
         // Messages can arrive out of order; the race clock decides.
-        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:30:00.000Z")).unwrap();
+        quali
+            .apply_race_control(&track(Flag::Green, "2025-11-09T17:30:00.000Z"))
+            .unwrap();
         assert!(quali.chequered(), "a green from mid-Q2 doesn't reopen it");
     }
 
