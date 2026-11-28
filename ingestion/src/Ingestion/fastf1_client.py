@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 import requests
+import track_outline
 from backend_link import BackendLink
 from capture import CaptureWriter
 from fastf1.exceptions import F1AuthError
@@ -350,7 +351,8 @@ def main():
     if backend_url:
         link = BackendLink(backend_url)
         link.start()
-        pipeline = Pipeline(link)
+        # The circuit's track map, from F1's archive (track_outline.py).
+        pipeline = Pipeline(link, outlines=track_outline.from_env())
     else:
         logger.warning(
             "BACKEND_WS_URL is empty; capturing only, not sending to the backend"

@@ -796,3 +796,40 @@ def test_link_resends_flags_and_weather_on_every_connection():
             "race_control",
             "weather",
         ]
+
+
+def _outline(event="Test GP"):
+    from pathlib import Path
+
+    example = Path(__file__).parents[2] / "contracts/examples/track_outline.json"
+    payload = json.loads(example.read_text())["payload"]
+    return {**payload, "season": 2025, "event_name": event}
+
+
+def test_link_sends_the_outline_after_every_session_start():
+    link = make_link([FakeSocket, FakeSocket])
+    link.set_session(SESSION)
+    link.set_track_outline(_outline())
+    sockets = []
+
+    def connect(link_, stop_at):
+        sock = FakeSocket(
+            link_,
+            script=lambda s: s.link._stop.set() if len(s.sent) >= stop_at else None,
+        )
+        sockets.append(sock)
+        return sock
+
+    link._connect = lambda url, **_: connect(link, 2)
+    link.run(max_connections=1)
+    # A new connection sends it again, after its own session_start.
+    link._stop.clear()
+    link.run(max_connections=1)
+    for sock in sockets:
+        assert [m["type"] for m in sock.sent][:2] == ["session_start", "track_outline"]
+
+    # Another session of the same event keeps it; another event drops it.
+    link.set_session({**SESSION, "session_type": "Q"})
+    assert link._track_outline is not None
+    link.set_session({**SESSION, "event_name": "Other GP"})
+    assert link._track_outline is None

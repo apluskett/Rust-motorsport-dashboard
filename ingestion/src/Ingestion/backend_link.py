@@ -94,6 +94,12 @@ class BackendLink:
         # The newest weather reading, and its version (sent when it changes).
         self._weather: dict | None = None
         self._weather_version = 0
+        # The circuit's outline for the track map (track_outline.py), and its
+        # version. Sent after every session_start, since a new session or a
+        # new connection starts the backend's race afresh. Kept across
+        # sessions of the same event: it's the same circuit.
+        self._track_outline: dict | None = None
+        self._outline_version = 0
         # Car position samples not yet sent, oldest first (see module doc).
         self._positions: list[dict] = []
         self._inflight: dict | None = None  # a timing payload sent but not answered
@@ -145,6 +151,9 @@ class BackendLink:
                 self._weather = None
                 self._track_epoch += 1
                 self._positions = []
+                if key[:2] != self._session_key[:2]:
+                    # Another event: another circuit.
+                    self._track_outline = None
             self._session_key = key
             self._session = payload
             self._session_version += 1
@@ -166,6 +175,13 @@ class BackendLink:
         with self._lock:
             self._weather = payload
             self._weather_version += 1
+
+    def set_track_outline(self, payload: dict) -> None:
+        """The circuit's outline. Any thread (it's looked up off the feed's
+        thread); goes out after the current session_start."""
+        with self._lock:
+            self._track_outline = payload
+            self._outline_version += 1
 
     def submit_positions(self, payload: dict) -> None:
         """Car position samples, sent with the next car_positions message."""
@@ -248,6 +264,7 @@ class BackendLink:
             sent_version = None
             track_epoch, track_sent = None, 0
             race_control_sent, weather_sent = 0, None
+            outline_sent: tuple[int, int] | None = None
             last_sent = time.monotonic()
 
             def send(kind: str, payload: dict) -> None:
@@ -281,6 +298,12 @@ class BackendLink:
                     if weather is not None and weather_version != weather_sent:
                         send("weather", weather)
                         weather_sent = weather_version
+                    with self._lock:
+                        outline = self._track_outline
+                        outline_at = (sent_version, self._outline_version)
+                    if outline is not None and outline_at != outline_sent:
+                        send("track_outline", outline)
+                        outline_sent = outline_at
 
                     with self._lock:
                         samples, self._positions = self._positions, []

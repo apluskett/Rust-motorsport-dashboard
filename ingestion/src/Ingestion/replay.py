@@ -39,9 +39,11 @@ from pathlib import Path
 from typing import Any
 
 import requests
+import track_outline
 from backend_link import BackendLink
 from pipeline import Pipeline
 from shaping import envelope, format_utc, parse_utc
+from track_outline import TrackOutlines
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +362,10 @@ class FileSink:
         if self._session_key is not None:
             self._write("weather", payload)
 
+    def set_track_outline(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("track_outline", payload)
+
     def submit_positions(self, payload: dict) -> None:
         if self.positions and self._session_key is not None:
             self._write("car_positions", payload)
@@ -371,10 +377,18 @@ class FileSink:
         self._write("timing_update", payload)
 
 
-def export_messages(lines: Iterable[dict], out, positions: bool = True) -> FileSink:
-    """Shape capture lines into contract messages written to `out`."""
+def export_messages(
+    lines: Iterable[dict],
+    out,
+    positions: bool = True,
+    outlines: TrackOutlines | None = None,
+) -> FileSink:
+    """Shape capture lines into contract messages written to `out`. With
+    `outlines`, each event's track_outline follows its first session_start."""
     sink = FileSink(out, positions=positions)
-    pipeline = Pipeline(sink, source="replay:export")
+    pipeline = Pipeline(
+        sink, source="replay:export", outlines=outlines, background_outlines=False
+    )
 
     def stamped() -> Iterator[dict]:
         for line in lines:
@@ -456,7 +470,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.source == "export":
         with open(args.out, "w", encoding="utf-8") as out:
             sink = export_messages(
-                read_capture(args.path), out, positions=not args.no_positions
+                read_capture(args.path),
+                out,
+                positions=not args.no_positions,
+                outlines=track_outline.from_env(),
             )
         logger.info(f"Wrote {sink.seq} messages to {args.out}: {dict(sink.stats)}")
         return 0
@@ -489,7 +506,9 @@ def main(argv: list[str] | None = None) -> int:
         while link.pending() > REPLAY_MAX_PENDING and link.connected.is_set():
             time.sleep(0.005)
 
-    pipeline = Pipeline(link, source=f"replay:{args.source}")
+    pipeline = Pipeline(
+        link, source=f"replay:{args.source}", outlines=track_outline.from_env()
+    )
     started = time.monotonic()
     fed = replay(
         lines,

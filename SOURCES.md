@@ -500,6 +500,39 @@ the format and the explanation requirement.
   maps last for the life of the frontend process, one per event name
 - **PR:** TBD
 
+## Track maps from F1's archive — contracts (track_outline), ingestion track_outline.py, pipeline.py, backend_link.py, replay.py, shape_server.py; backend race_state (state.rs, validation.rs, live.rs, feed.rs), main.rs, api/ws.rs, replays.rs; frontend track_builder.rs (register), bridge.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Data from F1's own live-timing archive
+  (`livetiming.formula1.com/static/`, signed in with FastF1's F1 account
+  support, as `replay.py archive` already does)
+- **What it's for:** On each event's first `session_start`, ingestion looks
+  the circuit up (F1's `Meeting.Circuit.Key`) in the archive: this meeting's
+  qualifying first, then the other sessions, then the same circuit a year
+  earlier. It takes the fastest lap that ran line to line on track, out of
+  the pits and with no hole in the samples, and sends it as a new contract
+  message, `track_outline` (raw F1 coordinates). The backend validates it,
+  keeps it for the event and sends it to every dashboard, first thing on
+  connect. The frontend draws it at once, even for a recording with no car
+  positions (cars then placed by gap). Outlines are cached on disk, so each
+  circuit is downloaded once. Background lookups never prompt for a sign-in;
+  `TRACK_OUTLINES=off` turns it off. Checked on the 2026 Singapore race file:
+  a 348-point, 4.8 km lap from qualifying (car 3, 91.1 s), accepted by the
+  schema and the backend
+- **PR:** TBD
+
+## Cars move on a timing-only map — backend race_state/live.rs (lap_started_ms), simulation/runner.rs (clock_ms); frontend bridge.rs (cars_on_track)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/` and `simulation/`
+- **What it's for:** With no position feed (archive downloads made without
+  `Position.z`), cars were placed by gap behind a leader fixed on the line,
+  so the map never moved. Each car's line crossing is now timed from the
+  update that raised its lap count, records carry the race's own clock, and
+  a car is drawn (clock − crossing) / last lap time of the way round,
+  waiting just short of the line until timing says it crossed. A crossing
+  we didn't see (joined mid-lap) falls back to the gap behind the leader.
+  Checked on the 2026 Singapore race file: all 22 cars timed from lap 2
+- **PR:** TBD
+
 ## Chequered flag clears for the next qualifying part — backend race_state/live.rs (chequered)
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
   agent-written code in `race_state/`

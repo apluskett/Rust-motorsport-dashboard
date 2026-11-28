@@ -53,6 +53,7 @@ MESSAGE_TYPES = (
     "car_positions",
     "race_control",
     "weather",
+    "track_outline",
     "heartbeat",
 )
 DEFAULT_SOURCE = "f1_livetiming"

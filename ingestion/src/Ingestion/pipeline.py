@@ -8,6 +8,7 @@ code that runs on a race weekend.
 from __future__ import annotations
 
 import logging
+import threading
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ from shaping import (
     shape_track_status,
     shape_weather,
 )
+from track_outline import TrackOutlines, circuit_key
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +42,27 @@ class Sink(Protocol):
     def submit_positions(self, payload: dict) -> None: ...
     def submit_race_control(self, payload: dict) -> None: ...
     def set_weather(self, payload: dict) -> None: ...
+    def set_track_outline(self, payload: dict) -> None: ...
 
 
 class Pipeline:
-    def __init__(self, sink: Sink, source: str = DEFAULT_SOURCE):
+    def __init__(
+        self,
+        sink: Sink,
+        source: str = DEFAULT_SOURCE,
+        outlines: TrackOutlines | None = None,
+        background_outlines: bool = True,
+    ):
+        """outlines: where the circuit's track map comes from (None: no
+        outline is sent, and the dashboard learns the map from positions).
+        background_outlines: look it up off this thread, so a download
+        never holds up the live feed; a file export waits for it instead,
+        so the outline sits right after the session_start."""
         self.sink = sink
         self.source = source
+        self.outlines = outlines
+        self.background_outlines = background_outlines
+        self._outline_for: tuple | None = None
         self.state = FeedState()
         self.stats: Counter[str] = Counter()
         self._session_key: tuple | None = None
@@ -118,6 +135,33 @@ class Pipeline:
                 f"total_laps={payload['total_laps']}, status={payload['status']}"
             )
             self.sink.set_session(payload)
+            self._request_outline(payload)
+
+    def _request_outline(self, session: dict) -> None:
+        """Look up the circuit's outline once per event (every session of a
+        weekend is the same circuit) and hand it to the sink."""
+        if self.outlines is None:
+            return
+        want = (session["season"], session["event_name"])
+        if want == self._outline_for:
+            return
+        self._outline_for = want
+        key = circuit_key(self.state.topic("SessionInfo"))
+        outlines = self.outlines
+
+        def work() -> None:
+            found = outlines.lookup(
+                *want, circuit_key=key, circuit=session.get("circuit")
+            )
+            # Dropped if the feed moved to another event meanwhile.
+            if found is not None and self._outline_for == want:
+                self.stats["track_outline"] += 1
+                self.sink.set_track_outline(found)
+
+        if self.background_outlines:
+            threading.Thread(target=work, name="track-outline", daemon=True).start()
+        else:
+            work()
 
     def _update_track_status(self, timestamp: str | None) -> None:
         """Send a track_status when the flag state actually changes."""

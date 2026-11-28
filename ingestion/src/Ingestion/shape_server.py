@@ -22,6 +22,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import track_outline
 from replay import export_messages
 
 logger = logging.getLogger(__name__)
@@ -42,10 +43,15 @@ def _lines(body: bytes) -> Iterator[dict]:
             yield line
 
 
+# Where uploads' track maps come from (None with TRACK_OUTLINES=off).
+_OUTLINES = track_outline.from_env()
+
+
 def shape(body: bytes) -> tuple[int, str]:
     """(HTTP status, body) for one upload."""
     out = io.StringIO()
-    sink = export_messages(_lines(body), out)
+    # The outline is cached after the first upload at a circuit.
+    sink = export_messages(_lines(body), out, outlines=_OUTLINES)
     if sink.stats["session_start"] == 0:
         return 422, "no session in that capture (is it an F1 capture file?)"
     logger.info(f"Shaped an upload: {dict(sink.stats)}")

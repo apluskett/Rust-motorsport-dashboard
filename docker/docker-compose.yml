@@ -132,6 +132,9 @@ services:
       # Optional: F1 account for an authenticated feed and archive replays.
       F1_USERNAME: ${F1_USERNAME:-}
       F1_PASSWORD: ${F1_PASSWORD:-}
+      # Track maps from F1's archive (track_outline.py), cached in
+      # /cache/track_outlines; "off" leaves the dashboard to learn them.
+      TRACK_OUTLINES: ${TRACK_OUTLINES:-on}
     volumes:
       - fastf1cache:/cache
       # Raw frames for replay. A named volume, not a bind mount: the image's
