@@ -47,33 +47,39 @@ logger = logging.getLogger(__name__)
 
 # F1's own archive only. (Unofficial mirrors of it are not used.)
 ARCHIVE_URL = "https://livetiming.formula1.com/static/"
-# Topics the pipeline uses. Everything else is skipped to keep downloads small.
-ARCHIVE_TOPICS = (
+# An archive download gets every feed the live client subscribes to
+# (fastf1_client.TOPICS), so a downloaded file has all the data a live
+# capture has. The .z topics (car telemetry, car positions on track) stay
+# compressed, exactly as F1 sends them; the pipeline decodes Position.z.
+#
+# Required: without these there's no race to replay, so a missing one stops
+# the download.
+REQUIRED_TOPICS = (
     "SessionInfo",
     "DriverList",
-    "LapCount",
     "TimingData",
     "TimingAppData",
     "TrackStatus",
-    # Not shaped yet; downloaded so captures have it for the dashboard later.
     "RaceControlMessages",
 )
-# --all-topics adds the rest of what the live client subscribes to
-# (fastf1_client.TOPICS), so a download matches a live capture. These are
-# optional: one the archive doesn't have is skipped with a warning. The .z
-# topics (car telemetry, car positions on track) stay compressed, exactly as
-# F1 sends them, like a live capture; the pipeline passes over them.
-EXTRA_TOPICS = (
+# Optional: the archive may not have them (no LapCount outside races and
+# sprints, no Position.z or CarData.z for some older sessions). A missing one
+# is skipped with a warning, and `--skip TOPIC` leaves one out on purpose.
+OPTIONAL_TOPICS = (
+    "LapCount",
     "Heartbeat",
     "SessionData",
-    "ExtrapolatedClock",
-    "TeamRadio",
-    "TimingStats",
     "WeatherData",
-    "TopThree",
-    "CarData.z",
     "Position.z",
+    "CarData.z",
+    "TimingStats",
+    "ExtrapolatedClock",
+    "TopThree",
+    "TeamRadio",
 )
+ARCHIVE_TOPICS = REQUIRED_TOPICS + OPTIONAL_TOPICS
+# Only races and sprints count laps: other sessions have no stream for these.
+LAP_TOPICS = ("LapCount",)
 HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
 # A replay waits while more than this many updates are queued for the
 # backend (well under BackendLink's queue limit).
@@ -196,28 +202,37 @@ def archive_lines(
 
 
 def download_archive(
-    year: int, event: str, name: str, all_topics: bool = False
+    year: int, event: str, name: str, skip: Iterable[str] = ()
 ) -> list[dict]:
     """A session from the archive, as capture-format lines in time order.
-    all_topics also fetches EXTRA_TOPICS, skipping any the archive lacks."""
+
+    Every topic in ARCHIVE_TOPICS except the optional ones in `skip`. A
+    required topic the archive lacks stops the download; an optional one
+    is skipped with a warning (LapCount quietly: only races have one).
+    """
+    skip = set(skip)
+    if required := skip & set(REQUIRED_TOPICS):
+        raise SystemExit(f"Can't skip {', '.join(sorted(required))}: required")
     session = _authed_session()
     path = find_session_path(session, year, event, name)
     logger.info(f"Downloading {path}")
-    streams = {
-        topic: _get(session, f"{path}{topic}.jsonStream") for topic in ARCHIVE_TOPICS
-    }
-    topics = list(ARCHIVE_TOPICS)
-    # Heartbeat is always tried: it makes timestamps real UTC.
-    optional = EXTRA_TOPICS if all_topics else ("Heartbeat",)
-    for topic in optional:
+    streams: dict[str, str] = {}
+    topics: list[str] = []
+    for topic in ARCHIVE_TOPICS:
+        if topic in skip:
+            continue
         try:
             streams[topic] = _get(session, f"{path}{topic}.jsonStream")
         except requests.RequestException as e:
-            logger.warning(f"{topic} stream unavailable: {e}")
+            if topic in REQUIRED_TOPICS:
+                raise
+            if topic in LAP_TOPICS:
+                logger.info(f"No {topic} stream (not a race session?): {e}")
+            else:
+                logger.warning(f"{topic} stream unavailable, skipped: {e}")
             continue
         logger.info(f"Downloaded {topic} ({len(streams[topic]) // 1024} KB)")
-        if all_topics:
-            topics.append(topic)
+        topics.append(topic)
     return archive_lines(year, streams, topics)
 
 
@@ -396,11 +411,16 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--save", help="also write the download to this capture file")
     a.add_argument("--download-only", action="store_true")
     a.add_argument(
-        "--all-topics",
-        action="store_true",
-        help="also download every other feed the live client subscribes to, "
-        "including car positions (Position.z) and telemetry (CarData.z)",
+        "--skip",
+        action="append",
+        default=[],
+        choices=OPTIONAL_TOPICS,
+        metavar="TOPIC",
+        help="leave out an optional topic (repeatable), e.g. --skip CarData.z; "
+        f"optional: {', '.join(OPTIONAL_TOPICS)}",
     )
+    # Every topic is downloaded now; accepted so old commands still work.
+    a.add_argument("--all-topics", action="store_true", help=argparse.SUPPRESS)
     e = sub.add_parser(
         "export", help="shape a capture into contract messages (no backend needed)"
     )
@@ -443,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source == "archive":
         lines: Iterable[dict] = download_archive(
-            args.year, args.event, args.session, all_topics=args.all_topics
+            args.year, args.event, args.session, skip=args.skip
         )
         if args.save:
             save_capture(lines, args.save)

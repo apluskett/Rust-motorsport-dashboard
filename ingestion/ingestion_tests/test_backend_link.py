@@ -374,7 +374,8 @@ def test_archive_lines_use_heartbeat_for_real_utc():
         "TimingData": '00:00:02.500{"Lines": {}}\r\n',
     }
     lines = archive_lines(2025, streams)
-    assert [line["msg"][0] for line in lines] == ["TimingData", "LapCount"]
+    # Heartbeat is kept too, as in a live capture.
+    assert [line["msg"][0] for line in lines] == ["TimingData", "LapCount", "Heartbeat"]
     assert lines[0]["recv"] == "2025-11-09T16:00:02.500000+00:00"
     assert lines[0]["msg"][2] == "2025-11-09T16:00:02.500Z"
     assert lines[1]["msg"][2] == "2025-11-09T16:00:05.000Z"
@@ -388,13 +389,70 @@ def test_compressed_topics_stay_compressed_and_replay_safely():
     lines = archive_lines(2025, streams, ["LapCount", "Position.z"])
     assert [line["msg"][0] for line in lines] == ["Position.z", "LapCount"]
     assert lines[0]["msg"][1] == "7ZK9CsIwEIBfJdzcIXdJ2zRbB0EQHHR1KVowYH9o"
-    # Default topics leave the .z stream out, as before.
-    assert [line["msg"][0] for line in archive_lines(2025, streams)] == ["LapCount"]
+    # The default is every topic, .z streams included.
+    assert [line["msg"][0] for line in archive_lines(2025, streams)] == [
+        "Position.z",
+        "LapCount",
+    ]
     # The pipeline passes over a .z frame without shaping or failing.
     sink = RecordingSink()
     pipeline = Pipeline(sink)
     pipeline.frame("Position.z", lines[0]["msg"][1])
     assert sink.updates == []
+
+
+def _fake_archive(monkeypatch, missing):
+    """download_archive against an archive that answers 403 for `missing`."""
+    import replay as replay_module
+    import requests
+
+    def get(_session, path):
+        topic = path.removesuffix(".jsonStream")
+        if topic in missing:
+            raise requests.HTTPError(f"403 Client Error: Forbidden for url: {path}")
+        return f'00:00:01.000{{"{topic}": 1}}\r\n'
+
+    monkeypatch.setattr(replay_module, "_authed_session", lambda: None)
+    monkeypatch.setattr(replay_module, "find_session_path", lambda *_: "")
+    monkeypatch.setattr(replay_module, "_get", get)
+    return replay_module.download_archive
+
+
+def test_archive_qualifying_downloads_without_a_lap_count(monkeypatch):
+    # Qualifying and practice: the archive has no LapCount stream.
+    download = _fake_archive(monkeypatch, {"LapCount", "Heartbeat"})
+    topics = {line["msg"][0] for line in download(2026, "Test GP", "Qualifying")}
+    assert "LapCount" not in topics
+    assert {"SessionInfo", "DriverList", "TimingData"} <= topics
+
+
+def test_archive_downloads_every_topic_by_default(monkeypatch):
+    import replay as replay_module
+
+    # The track map is drawn from Position.z; a file without it has no map.
+    download = _fake_archive(monkeypatch, {"WeatherData"})
+    topics = {line["msg"][0] for line in download(2026, "Test GP", "Race")}
+    assert set(replay_module.ARCHIVE_TOPICS) - {"WeatherData"} == topics
+    # Optional: a stream the archive lacks is skipped, not fatal.
+    assert "WeatherData" not in topics
+
+
+def test_archive_skips_optional_topics_on_request_only(monkeypatch):
+    download = _fake_archive(monkeypatch, set())
+    topics = {
+        line["msg"][0] for line in download(2026, "Test GP", "Race", skip=["CarData.z"])
+    }
+    assert "CarData.z" not in topics and "Position.z" in topics
+    with pytest.raises(SystemExit, match="required"):
+        download(2026, "Test GP", "Race", skip=["TimingData"])
+
+
+def test_archive_still_requires_the_other_topics(monkeypatch):
+    import requests
+
+    download = _fake_archive(monkeypatch, {"TimingData"})
+    with pytest.raises(requests.HTTPError):
+        download(2026, "Test GP", "Race")
 
 
 def test_archive_lines_without_heartbeat_fall_back():
