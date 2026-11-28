@@ -80,5 +80,10 @@ must stay sane). The test fails only on a panic.
   tied at P1, last-to-first jumps, 500 identical resends, two cars per
   position, time going backwards, absurd values (1 ms lap, P40 of 20,
   lap 4 billion, unknown compound), `session_start` flapping, flag storms.
-- Garbage models are run with no fallback (NaN, infinite, negative and
-  zero lap times reach the engine).
+- **Fixed**: garbage models ran with no fallback (NaN, infinite, negative,
+  zero and 10^30 ms lap times reached the engine). The engine now uses its
+  tyre model for any lap a model gets wrong: not finite, or outside half to
+  double the tyre model's lap (`guarded_lap_time_s`, `monte_carlo.rs`).
+  All five garbage models now run sane races. The live backend never
+  loaded an ONNX model (it races on the tyre model), so this guards the
+  ONNX path for when it's wired in.

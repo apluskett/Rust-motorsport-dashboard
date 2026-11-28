@@ -14,8 +14,9 @@
 //! and, if that works, used as the engine's `LapTimeModel` for a short
 //! race. Anything that panics fails the test: surviving a bad model is the
 //! point. Everything else is reported, including a model whose answers are
-//! nonsense and that the engine ran on anyway (no fallback yet), which is
-//! a finding for the race-state hardening, not a crash.
+//! nonsense. The engine falls back to its tyre model for those laps
+//! (`guarded_lap_time_s` in `monte_carlo.rs`), so the race it runs should
+//! still come out sane.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -151,7 +152,7 @@ fn try_model(path: &Path) -> Result<String, String> {
     Ok(if plausible {
         format!("RAN, lap {lap_s:.1} s; {engine}")
     } else {
-        format!("GARBAGE ACCEPTED, lap {lap_s} s: no fallback; {engine}")
+        format!("GARBAGE, lap {lap_s} s: engine fell back to the tyre model; {engine}")
     })
 }
 

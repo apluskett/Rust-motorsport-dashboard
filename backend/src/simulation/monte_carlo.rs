@@ -221,6 +221,26 @@ impl LapTimeModel for TyreModel {
     }
 }
 
+/// How far a model's lap may stray from the tyre model's before the engine
+/// stops trusting it: half to double. A real lap, even behind a safety car,
+/// stays well inside that.
+const MODEL_LAP_BAND: std::ops::RangeInclusive<f64> = 0.5..=2.0;
+
+/// The model's lap time, or the tyre model's when the answer is nonsense:
+/// not a finite number, or outside [`MODEL_LAP_BAND`] of the tyre model's
+/// lap for the same car. A broken model (an ONNX file giving NaN, infinite,
+/// zero or negative times) then races on the tyre model rather than
+/// producing a nonsense race.
+fn guarded_lap_time_s(model: &dyn LapTimeModel, car: &CarLap) -> f64 {
+    let fallback = TyreModel.lap_time_s(car);
+    let lap_s = model.lap_time_s(car);
+    if lap_s.is_finite() && MODEL_LAP_BAND.contains(&(lap_s / fallback)) {
+        lap_s
+    } else {
+        fallback
+    }
+}
+
 // --- Outputs -----------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -421,14 +441,17 @@ fn run_race(
         for i in 0..cars.len() {
             let car = &mut cars[i];
             let state = &grid[car.driver];
-            let mut lap_s = model.lap_time_s(&CarLap {
-                driver_number: state.driver_number,
-                base_lap_s: car.base_lap_s,
-                compound: car.compound,
-                tyre: state.tyre(&config.tyres, car.compound),
-                tyre_age_laps: car.tyre_age_laps,
-                lap,
-            }) + rng.normal(config.lap_noise_sd_s);
+            let mut lap_s = guarded_lap_time_s(
+                model,
+                &CarLap {
+                    driver_number: state.driver_number,
+                    base_lap_s: car.base_lap_s,
+                    compound: car.compound,
+                    tyre: state.tyre(&config.tyres, car.compound),
+                    tyre_age_laps: car.tyre_age_laps,
+                    lap,
+                },
+            ) + rng.normal(config.lap_noise_sd_s);
 
             if car.stops_left > 0 && car.tyre_age_laps >= config.tyres.get(car.compound).life_laps {
                 lap_s += config.pit_loss_s;
@@ -837,6 +860,59 @@ mod tests {
         let grid = vec![driver(1, 0.0, 90.0), driver(2, 5.0, 95.0)];
         let result = simulate_with_model(&grid, &quiet(), &Favour2).unwrap();
         assert_eq!(finishing_order(&result), vec![2, 1]);
+    }
+
+    #[test]
+    fn nonsense_model_laps_fall_back_to_the_tyre_model() {
+        // Driver 2 starts 5 s back on slower pace; a model that "makes them
+        // quicker" with garbage must not change the result.
+        struct Garbage(f64);
+        impl LapTimeModel for Garbage {
+            fn lap_time_s(&self, car: &CarLap) -> f64 {
+                if car.driver_number == 2 { self.0 } else { 90.0 }
+            }
+        }
+        let grid = vec![driver(1, 0.0, 90.0), driver(2, 5.0, 95.0)];
+        let tyre_only = simulate(&grid, &quiet()).unwrap();
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -90.0,
+            1.0,
+            1e9,
+        ] {
+            let result = simulate_with_model(&grid, &quiet(), &Garbage(bad)).unwrap();
+            assert_eq!(
+                finishing_order(&result),
+                finishing_order(&tyre_only),
+                "lap {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn plausible_model_laps_are_kept() {
+        let car = CarLap {
+            driver_number: 1,
+            base_lap_s: 90.0,
+            compound: Compound::Medium,
+            tyre: Compound::Medium.prior(),
+            tyre_age_laps: 5,
+            lap: 1,
+        };
+        struct Fixed(f64);
+        impl LapTimeModel for Fixed {
+            fn lap_time_s(&self, _: &CarLap) -> f64 {
+                self.0
+            }
+        }
+        assert_eq!(guarded_lap_time_s(&Fixed(130.0), &car), 130.0);
+        assert_eq!(
+            guarded_lap_time_s(&Fixed(f64::NAN), &car),
+            TyreModel.lap_time_s(&car)
+        );
     }
 
     // --- Validation ---

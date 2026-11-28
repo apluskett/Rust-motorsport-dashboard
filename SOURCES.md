@@ -512,3 +512,16 @@ the format and the explanation requirement.
   after their chequered flag. Covered by a unit test; not yet checked
   against a real qualifying feed
 - **PR:** TBD
+
+## Fallback for nonsense model lap times — backend simulation/monte_carlo.rs (guarded_lap_time_s), simulation/adversarial.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `simulation/` and the fallback work
+- **What it's for:** The fault-injection harness found that a broken ONNX
+  model's lap times (NaN, infinite, zero, negative, 10^30 ms) went straight
+  into the Monte Carlo engine. Each lap a model predicts is now checked
+  against the built-in tyre model's lap for the same car: if it isn't a
+  finite number, or is under half or over double that, the engine uses the
+  tyre model's lap instead. Covered by unit tests, and all five garbage
+  models in `testing/` now run sane races. The live backend races on the
+  tyre model today, so this protects the ONNX path for when it's wired in
+- **PR:** #38
