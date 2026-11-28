@@ -336,11 +336,18 @@ impl LiveRace {
         (now.saturating_sub(*at) <= lasts).then_some(flag)
     }
 
-    /// Race control has shown the chequered flag this session.
+    /// The chequered flag is out: race control's latest track-wide
+    /// chequered or green flag is the chequered. Qualifying is one session
+    /// with three parts, each ending in a chequered flag; the next part
+    /// opens with "GREEN LIGHT - PIT EXIT OPEN", a track green, so the end
+    /// of Q1 no longer counts once Q2 starts. A race has no green after it.
     pub fn chequered(&self) -> bool {
         self.race_control
             .iter()
-            .any(|(_, f)| f.scope == FlagScope::Track && f.flag == Flag::Chequered)
+            .rev()
+            .filter(|(_, f)| f.scope == FlagScope::Track)
+            .find(|(_, f)| matches!(f.flag, Flag::Chequered | Flag::Green))
+            .is_some_and(|(_, f)| f.flag == Flag::Chequered)
     }
 
     /// The flag state now: the latest change, or green before any.
@@ -981,6 +988,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(race.driver_flag(44).map(|f| f.flag), Some(Flag::Black));
+    }
+
+    #[test]
+    fn the_next_qualifying_part_takes_the_chequered_flag_in() {
+        let track = |flag, at: &str| RaceControl {
+            scope: FlagScope::Track,
+            driver_number: None,
+            ..flag_for(0, flag, at)
+        };
+        let mut quali = race();
+        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:00:00.000Z")).unwrap();
+        assert!(!quali.chequered(), "Q1 running");
+        quali.apply_race_control(&track(Flag::Chequered, "2025-11-09T17:18:00.000Z")).unwrap();
+        assert!(quali.chequered(), "end of Q1");
+        // A car's own flag in between changes nothing.
+        quali.apply_race_control(&flag_for(4, Flag::Blue, "2025-11-09T17:19:00.000Z")).unwrap();
+        assert!(quali.chequered());
+        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:25:00.000Z")).unwrap();
+        assert!(!quali.chequered(), "Q2 started");
+        quali.apply_race_control(&track(Flag::Chequered, "2025-11-09T17:40:00.000Z")).unwrap();
+        assert!(quali.chequered(), "end of Q2");
+        // Messages can arrive out of order; the race clock decides.
+        quali.apply_race_control(&track(Flag::Green, "2025-11-09T17:30:00.000Z")).unwrap();
+        assert!(quali.chequered(), "a green from mid-Q2 doesn't reopen it");
     }
 
     #[test]

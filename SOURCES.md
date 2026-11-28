@@ -499,3 +499,16 @@ the format and the explanation requirement.
   2025 São Paulo records: mean 4.4 m, worst 19 m from FastF1's line. Learned
   maps last for the life of the frontend process, one per event name
 - **PR:** TBD
+
+## Chequered flag clears for the next qualifying part — backend race_state/live.rs (chequered)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`
+- **What it's for:** Qualifying is one session with three parts, and each
+  ends in a chequered flag. `chequered()` was true once any track chequered
+  had been shown, so after Q1 the dashboard treated Q2 and Q3 as finished.
+  It now looks at race control's latest track-wide chequered or green flag
+  (by race clock), and the "GREEN LIGHT - PIT EXIT OPEN" at the start of the
+  next part takes the chequered in. Races are unchanged: nothing green comes
+  after their chequered flag. Covered by a unit test; not yet checked
+  against a real qualifying feed
+- **PR:** TBD
