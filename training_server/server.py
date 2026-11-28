@@ -1,4 +1,5 @@
 
+import argparse
 import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -66,7 +67,7 @@ def generate(scenario, drivers=20):
     # ingestion-to-backend message contract.
     session = {
         "season": 2026,
-        "event_name": "Sprint 7 Fault Injection Test",
+        "event_name": f"Fault Injection: {scenario}",
         "session_type": "R",
         "circuit": "Test Circuit",
         "started_at": timestamp(),
@@ -88,10 +89,15 @@ def generate(scenario, drivers=20):
             add(timing(number, 1, 10))
 
     elif scenario == "impossible_position_jump":
+        # Leave P2 available so moving the leader does not create a tie.
         for number in numbers:
-            add(timing(number, number, 10))
+            if number != 2:
+                add(timing(number, number, 10))
 
-        # Same driver suddenly moves from last to first.
+        # Move the leader to the vacant P2.
+        add(timing(1, 2, 10, 1))
+
+        # Driver 20 jumps directly from P20 to P1.
         add(timing(drivers, 1, 10, 1))
 
     elif scenario == "frozen_positions":
@@ -179,9 +185,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    parser = argparse.ArgumentParser(
+        description="Sprint 7 fault-injection training server"
+    )
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
 
-    print(f"Sprint 7 Training Server: http://{HOST}:{PORT}")
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+
+    print(f"Sprint 7 Training Server: http://{args.host}:{args.port}")
     print("Available endpoints: /health, /scenarios, /generate")
 
     try:
