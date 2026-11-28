@@ -352,7 +352,7 @@ the format and the explanation requirement.
   the map on screen (at most once every 10 s, so it can't loop). Needed for
   the Las Vegas live test; the Vegas outline itself still has to be built
   with `scripts/build_track_outline.py` and added to `OUTLINES`
-- **PR:** TBD
+- **PR:** #38
 
 ## ingestion/src/Ingestion/fastf1_client.py — live Position.z fix
 - **Source:** Claude, at Alex's request
@@ -362,7 +362,7 @@ the format and the explanation requirement.
   `replay.py` feeds the pipeline directly). `Position.z` now goes to the
   pipeline, which decodes it; other `.z` topics are still only counted.
   Test: `ingestion_tests/test_process_message.py`
-- **PR:** TBD
+- **PR:** #38
 
 ## frontend/src/bridge.rs — map hides cars in the pits; gap spacing races only
 - **Source:** Claude, at Alex's request
@@ -372,7 +372,7 @@ the format and the explanation requirement.
   off the map. The fallback that places cars by gap to the leader (for
   recordings without positions) now runs in races only: in practice and
   qualifying the gap is to the fastest lap, which put P1 on the start line
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/main.rs, build.rs, docker/ — sqlx migrations at startup
 - **Source:** Claude (Claude Code), at Alex's request (TODO 0.1.0)
@@ -381,7 +381,7 @@ the format and the explanation requirement.
   `db` container no longer mounts `migrations/`. `build.rs` makes cargo rebuild
   when a migration changes. Rules for writing migrations are in CONVENTIONS.md.
   A database built the old way needs one wipe (no `_sqlx_migrations` table)
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/simulation/tyre_fit.rs, monte_carlo.rs (TyreParams), grid.rs, runner.rs, race_state/live.rs (lap history)
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
@@ -395,7 +395,7 @@ the format and the explanation requirement.
   likelihood under the engine's lap noise). `TYRE_FIT=off` restores the fixed
   priors. Kaplan-Meier and ridge regression are textbook methods; the normal
   CDF uses Abramowitz & Stegun 7.1.26
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/simulation/backtest.rs, ingestion replay.py export
 - **Source:** Claude (Claude Code), at Alex's request
@@ -405,7 +405,7 @@ the format and the explanation requirement.
   loss, pit-lap error) against the result. On 2025 São Paulo, 2026 Mexico City
   and 2026 Las Vegas: log loss 2.569 -> 2.466, place error 2.42 -> 2.34,
   winner log loss 1.78 -> 1.27, pit-lap error 6.5 -> 6.5 laps
-- **PR:** TBD
+- **PR:** #38
 
 ## Session status: contracts/, shaping.py, pipeline.py, backend race_state/state.rs, live.rs, runner.rs, frontend
 - **Source:** Claude (Claude Code), at Alex's request (TODO, Las Vegas follow-ups);
@@ -415,7 +415,7 @@ the format and the explanation requirement.
   strategy, tyre wear and gaps until lights out and freezes them under a red
   flag (Aborted or TrackStatus 5). Ingestion trusts `SessionData.StatusSeries`
   over `SessionInfo`, which F1 sent with a stale "Started" an hour early
-- **PR:** TBD
+- **PR:** #38
 
 ## Settings menu and historic mode: frontend header.rs, layout.rs, historic.rs, bridge.rs, routes.rs, dashboard.css; backend replays.rs, api/replays.rs, race_state/feed.rs; ingestion shape_server.py
 - **Source:** Claude (Claude Code), at Alex's request (TODO 1)
@@ -424,7 +424,7 @@ the format and the explanation requirement.
   capture, shaped by ingestion's `/shape`, or contract messages) through a
   private `Feed`/`LiveRace` and the same engine, for that viewer only, with
   nothing written to the database; an orange banner marks it not live
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/datalake.rs, api/snapshots.rs, migrations/0002 — snapshot data lake
 - **Source:** Claude (Claude Code), at Alex's request (Sprint 9)
@@ -432,14 +432,14 @@ the format and the explanation requirement.
   season/event/session in their own volume (temp file, fsync, rename; never
   overwritten), indexed in `captures` afterwards, so a capture survives a
   database outage and exports never read the race database
-- **PR:** TBD
+- **PR:** #38
 
 ## testing/ and backend/src/simulation/adversarial.rs — fault-injection harness
 - **Source:** Claude (Claude Code), at Alex's request (Sprint 7)
 - **What it's for:** 11 adversarial data scenarios run against a backend
   (CRASH/INSANE/STALLED/ACCEPTED/HANDLED verdicts), and 16 malformed ONNX models
   run through the real loader and engine. Found the ONNX environment bug below
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/simulation/machine_learning_handler.rs — one ONNX environment
 - **Source:** Claude (Claude Code); behaviour checked in ort 2.0.0-rc.15's
@@ -447,7 +447,7 @@ the format and the explanation requirement.
 - **What it's for:** ONNX Runtime allows one environment per process, ever;
   the loader built one per call, so every load after the first failed. It is
   now built once in a `LazyLock`
-- **PR:** TBD
+- **PR:** #38
 
 ## backend/src/integration_tests.rs, frontend routes.rs tests — Sprint 8
 - **Source:** Claude (Claude Code), at Alex's request; `#[sqlx::test]` from
@@ -456,14 +456,14 @@ the format and the explanation requirement.
   test: ingest/ack/persist, every nack, browser predictions, snapshots and the
   lake, historic replays writing nothing, migrations idempotent; the frontend
   against a stub backend
-- **PR:** TBD
+- **PR:** #38
 
 ## ingestion backend_link.py, replay.py — lossless --speed 0 replays
 - **Source:** Claude (Claude Code), found in the Sprint 9 bug bash
 - **What it's for:** A session change waits for the old session's queued
   updates; replays wait for the connection and apply backpressure instead of
   letting the link's queue drop the oldest
-- **PR:** TBD
+- **PR:** #38
 
 ## Top bar: driver menu, weather, flag colours; per-viewer focus — frontend bridge.rs, header.rs, layout.rs, dashboard.css; backend app.rs (Watched), api/ws.rs, runner.rs; contracts race_control + weather; ingestion shaping.py, pipeline.py, backend_link.py
 - **Source:** Claude (Claude Code), at Alex's request. Flag and weather
@@ -476,7 +476,7 @@ the format and the explanation requirement.
   VSC, black-and-orange, black-and-white, blue, yellow, chequered), and
   shows air/track temperature and the rest of the weather. Lap moved beside
   the circuit name; corner numbers and the tyre stat removed
-- **PR:** TBD
+- **PR:** #38
 
 ## Top bar: the settings gear stays put — frontend dashboard.css
 - **Source:** Claude (Claude Code), at Alex's request
@@ -484,7 +484,7 @@ the format and the explanation requirement.
   green flag keeps its (empty) cell instead of `display: none`. Before, the
   flag leaving the grid pulled the gear one column left, so in a replay,
   where flags come and go, the gear jumped about
-- **PR:** TBD
+- **PR:** #38
 
 ## Track maps for any circuit — frontend track_builder.rs, track.rs (from_points), bridge.rs
 - **Source:** Claude (Claude Code), at Alex's request. Principal-axis
@@ -498,7 +498,7 @@ the format and the explanation requirement.
   it. Checked against the committed Interlagos outline using the recorded
   2025 São Paulo records: mean 4.4 m, worst 19 m from FastF1's line. Learned
   maps last for the life of the frontend process, one per event name
-- **PR:** TBD
+- **PR:** #38
 
 ## Track maps from F1's archive — contracts (track_outline), ingestion track_outline.py, pipeline.py, backend_link.py, replay.py, shape_server.py; backend race_state (state.rs, validation.rs, live.rs, feed.rs), main.rs, api/ws.rs, replays.rs; frontend track_builder.rs (register), bridge.rs
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
@@ -518,7 +518,7 @@ the format and the explanation requirement.
   `TRACK_OUTLINES=off` turns it off. Checked on the 2026 Singapore race file:
   a 348-point, 4.8 km lap from qualifying (car 3, 91.1 s), accepted by the
   schema and the backend
-- **PR:** TBD
+- **PR:** #38
 
 ## Cars move on a timing-only map — backend race_state/live.rs (lap_started_ms), simulation/runner.rs (clock_ms); frontend bridge.rs (cars_on_track)
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
@@ -531,7 +531,7 @@ the format and the explanation requirement.
   waiting just short of the line until timing says it crossed. A crossing
   we didn't see (joined mid-lap) falls back to the gap behind the leader.
   Checked on the 2026 Singapore race file: all 22 cars timed from lap 2
-- **PR:** TBD
+- **PR:** #38
 
 ## Chequered flag clears for the next qualifying part — backend race_state/live.rs (chequered)
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
@@ -544,7 +544,7 @@ the format and the explanation requirement.
   next part takes the chequered in. Races are unchanged: nothing green comes
   after their chequered flag. Covered by a unit test; not yet checked
   against a real qualifying feed
-- **PR:** TBD
+- **PR:** #38
 
 ## Fallback for nonsense model lap times — backend simulation/monte_carlo.rs (guarded_lap_time_s), simulation/adversarial.rs
 - **Source:** Claude (Claude Code), at Alex's request; the team approved
