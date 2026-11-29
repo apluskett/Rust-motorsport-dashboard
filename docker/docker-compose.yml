@@ -89,8 +89,6 @@ services:
     # never to the db service, per "What NOT to do" in ARCHITECTURE.md.
     # Deliberately has no depends_on db.
     #
-    # Behind a profile until frontend/ and docker/frontend.Dockerfile
-    # exist. Remove the profile line to bring it into the default set.
     build:
       context: ..
       dockerfile: docker/frontend.Dockerfile
@@ -106,7 +104,14 @@ services:
       BIND_ADDR: 0.0.0.0:3369
     ports:
       - "${FRONTEND_PORT:-3369}:3369"
-    profiles: ["frontend"]
+    healthcheck:
+      # The dashboard renders with no data, so a 200 here means the process
+      # is up and serving, not that the race feed is connected.
+      test: ["CMD", "curl", "-fsS", "http://localhost:3369/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
 
   ingestion:
     # Python live motorsport race data server. Only place in the repo that

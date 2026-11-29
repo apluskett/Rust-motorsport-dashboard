@@ -349,3 +349,12 @@ the format and the explanation requirement.
   pit stop nor a new lap to explain it. Also a whole-field check for cars
   sharing a place, run at simulation time rather than at ingest
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/37)>; the writeup goes in the PR description
+
+## docker/frontend.Dockerfile and Project-Manual/CONTAINER_COMPARISON.md
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Containerises the frontend, which had never been built
+  as an image, so the four-container claim is something that actually runs.
+  The comparison document sets the container count against a conventional
+  redundancy-heavy build and argues which reasons to replicate this design
+  removes and which three it does not
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description

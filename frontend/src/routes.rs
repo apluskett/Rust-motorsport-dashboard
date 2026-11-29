@@ -43,8 +43,20 @@ pub fn router(live: Live, capture: Capture) -> Router {
             post(capture::capture),
         )
         .with_state(capture);
-    router.with_state(live).merge(snapshots).nest_service(
-        "/static",
-        ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")),
-    )
+    router
+        .with_state(live)
+        .merge(snapshots)
+        .nest_service("/static", ServeDir::new(static_dir()))
+}
+
+/// Where the served assets live.
+///
+/// `CARGO_MANIFEST_DIR` is resolved when the crate is compiled, so a
+/// binary built in a container would look for the build machine's path at
+/// run time and serve nothing. `STATIC_DIR` lets the image say where the
+/// files ended up; the compile-time path stays as the default so running
+/// from a checkout still works with no environment set.
+fn static_dir() -> String {
+    std::env::var("STATIC_DIR")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/static").to_string())
 }
