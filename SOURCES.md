@@ -340,3 +340,12 @@ the format and the explanation requirement.
   engine's own plan. `frontend/src/bridge.rs`: ties (< 0.05 places) read as
   "hold" / "about the same" instead of "gains 0.0 places"
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/35)>
+
+## backend/src/race_state/plausibility.rs
+- **Source:** Claude, reviewed by Zack
+- **What it's for:** Cross-message checks the stateless validator cannot
+  make: a lap count that falls, an update older than the stored one, a
+  frozen or duplicated stream, and a jump through the field with neither a
+  pit stop nor a new lap to explain it. Also a whole-field check for cars
+  sharing a place, run at simulation time rather than at ingest
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/37)>; the writeup goes in the PR description

@@ -35,6 +35,7 @@ use super::grid::{GridDriver, build_grid};
 use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
+use crate::race_state::plausibility;
 use crate::race_state::state::FlagState;
 use crate::strategy::{self, StrategyOption};
 
@@ -381,6 +382,14 @@ pub fn board_record(
 /// One run, start to finish. Pure apart from the simulation's CPU time:
 /// takes copied inputs, returns the record or why there isn't one.
 pub fn run_once(inputs: RunInputs, settings: &RunnerSettings) -> Result<PredictionRecord, String> {
+    // A contradictory field simulates fine and returns uniform
+    // probabilities, which look like a real prediction and are not one.
+    // Skipping the run leaves the live board up with a reason, which is
+    // what the runner does with any Err from here.
+    if let Some(fault) = plausibility::field_fault(inputs.drivers.iter().map(|d| d.position)) {
+        return Err(fault.to_string());
+    }
+
     let plan = build_grid(&inputs.drivers, inputs.total_laps, inputs.leader_laps)
         .map_err(|e| e.to_string())?;
     let config = SimConfig {
