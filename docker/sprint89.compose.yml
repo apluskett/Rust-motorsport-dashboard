@@ -11,7 +11,6 @@ services:
       - "55432:5432"
     volumes:
       - sprint89pg:/var/lib/postgresql/data
-      - ../migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U msd -d motorsport"]
       interval: 5s

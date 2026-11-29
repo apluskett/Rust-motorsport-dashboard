@@ -1,7 +1,7 @@
-﻿import json
+import json
 from pathlib import Path
 
-path = Path("sprint89_results/predictions.jsonl")
+path = Path("sprint89_results/predictions_compact.jsonl")
 
 records = 0
 invalid = 0

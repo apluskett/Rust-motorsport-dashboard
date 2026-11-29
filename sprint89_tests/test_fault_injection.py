@@ -1,8 +1,7 @@
-﻿import asyncio
+import asyncio
 import json
 import urllib.request
 
-import requests
 import websockets
 
 TRAINING_URL = "http://127.0.0.1:8000"
@@ -20,13 +19,20 @@ SCENARIOS = [
 
 
 async def test_scenario(scenario):
-    response = requests.post(
+    payload = json.dumps({
+        "scenario": scenario,
+        "drivers": 20,
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
         f"{TRAINING_URL}/generate",
-        json={"scenario": scenario, "drivers": 20},
-        timeout=10,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
     )
-    response.raise_for_status()
-    messages = response.json()["messages"]
+
+    with urllib.request.urlopen(request, timeout=10) as response:
+        messages = json.load(response)["messages"]
 
     acks = 0
     nacks = 0
@@ -61,13 +67,31 @@ async def test_scenario(scenario):
     print(f"ACK: {acks} | NACK: {nacks} | Errors: {errors}")
     print(f"Backend healthy: {healthy}")
 
+    assert errors == 0, f"{scenario}: {errors} errors"
+    assert acks + nacks == len(messages), (
+        f"{scenario}: missing responses"
+    )
+    assert healthy, f"{scenario}: backend unhealthy"
+
+    if scenario in ("invalid_driver_number", "invalid_lap_time"):
+        assert nacks >= 1, f"{scenario}: expected rejection"
+
+    print(f"PASS: {scenario}")
+
 
 async def main():
+    failures = 0
+
     for scenario in SCENARIOS:
         try:
             await test_scenario(scenario)
         except Exception as exc:
+            failures += 1
             print(f"\nScenario {scenario} failed: {exc}")
 
+    if failures:
+        raise SystemExit(f"{failures} scenario(s) failed")
 
-asyncio.run(main())
+
+if __name__ == "__main__":
+    asyncio.run(main())
