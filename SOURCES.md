@@ -579,3 +579,18 @@ the format and the explanation requirement.
   judged only when both lap numbers are known and equal. Covered by two unit
   tests
 - **PR:** #38
+
+## Position-jump check only where a jump is odd — backend race_state/plausibility.rs (check), live.rs (order_settled, pit_lane_ms), main.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Exemptions chosen by Alex
+- **What it's for:** #37's check nacked real data. In the 2026 Qatar race
+  (lap 11, VSC) the seven cars ahead of Leclerc pitted and F1 moved him P8
+  to P1 in one update; the check rejected him for 85 s, which would also
+  have stopped predictions (two cars claiming one place). In qualifying,
+  where places follow lap times, it rejected 52 updates in São Paulo and 21
+  in Singapore. The jump is now judged only in a race, from the third lap
+  on, with no safety car, VSC or red flag and no car in the pit lane in the
+  last 2 minutes, and not for a retired car. Replayed over 8 sessions (5
+  races, 2 qualifying, 1 practice): no jumps rejected. Known gap: a spin
+  under green is still rejected until the car next crosses the line
+- **PR:** #38

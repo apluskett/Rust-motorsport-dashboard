@@ -153,6 +153,9 @@ pub struct LiveRace {
     /// The newest F1 timestamp seen in any message: "now" on the race's
     /// own clock, so flags age correctly in a replay too.
     pub clock_ms: Option<i64>,
+    /// The newest F1 time any car was in the pit lane (an update with
+    /// `pit_in` or `pit_out` set). A stop moves the cars around it too.
+    pub pit_lane_ms: Option<i64>,
 }
 
 /// How long a flag shown to one car stays shown, after race control's
@@ -164,6 +167,10 @@ const MAX_RACE_CONTROL: usize = 2_000;
 
 /// How much position history each car keeps for playback.
 pub const TRAIL_MS: i64 = 4_000;
+
+/// How long after a safety car, VSC, red flag or any car's pit stop the
+/// running order is still reshuffling: longer than any green-flag lap.
+const SETTLING_MS: i64 = 120_000;
 
 impl LiveRace {
     /// A `session_start` was stored as `session_id`.
@@ -182,6 +189,7 @@ impl LiveRace {
             self.weather = None;
             self.race_control.clear();
             self.clock_ms = None;
+            self.pit_lane_ms = None;
             // Another event is another circuit.
             if self
                 .track_outline
@@ -363,6 +371,21 @@ impl LiveRace {
         })
     }
 
+    /// Whether a big change of place within one lap would be suspicious
+    /// for an update recorded at `recorded_at`: it is a race, and in the
+    /// last two minutes there was no safety car, VSC or red flag and no car
+    /// in the pit lane. Practice and qualifying are ordered by lap time, so
+    /// places jump there whenever someone sets a lap. An unreadable time
+    /// can't be judged, so it isn't.
+    pub fn order_settled(&self, recorded_at: &str) -> bool {
+        let Some(at) = epoch_ms(recorded_at) else {
+            return false;
+        };
+        self.session.as_ref().is_some_and(|s| s.session_type == "R")
+            && !self.neutralised_between(at - SETTLING_MS, at)
+            && self.pit_lane_ms.is_none_or(|p| at - p > SETTLING_MS)
+    }
+
     /// Merge one validated timing update.
     pub fn apply_timing(&mut self, update: &RaceState) -> Result<(), LiveError> {
         if !self.roster.contains_key(&update.driver_number) {
@@ -380,6 +403,9 @@ impl LiveRace {
         }
         if let Some(at) = epoch_ms(&update.recorded_at) {
             self.tick(at);
+            if update.pit_in || update.pit_out {
+                self.pit_lane_ms = Some(self.pit_lane_ms.map_or(at, |p| p.max(at)));
+            }
         }
         let car = self.drivers.entry(update.driver_number).or_default();
 
@@ -775,6 +801,55 @@ mod tests {
         assert_eq!(Vec::from(car.recent_laps_ms.clone()), vec![72_000, 72_000]);
         assert_eq!(car.neutralised_laps, 3);
         assert_eq!(car.last_lap_time_ms, Some(72_000));
+    }
+
+    #[test]
+    fn the_order_is_settled_in_a_green_race_with_nobody_pitting() {
+        let race = race();
+        assert!(race.order_settled("2025-11-09T17:20:00.000Z"));
+    }
+
+    #[test]
+    fn the_order_is_never_settled_outside_a_race() {
+        // Practice and qualifying are ordered by lap time.
+        let mut race = LiveRace::default();
+        race.apply_session(
+            1,
+            &SessionStart {
+                session_type: "Q".into(),
+                ..start(None)
+            },
+        );
+        assert!(!race.order_settled("2025-11-09T17:20:00.000Z"));
+    }
+
+    #[test]
+    fn the_order_settles_two_minutes_after_a_safety_car() {
+        let mut race = race();
+        sao_paulo_sc(&mut race); // green again at 17:11:45
+        assert!(!race.order_settled("2025-11-09T17:08:00.000Z"));
+        assert!(!race.order_settled("2025-11-09T17:13:00.000Z"));
+        assert!(race.order_settled("2025-11-09T17:14:00.000Z"));
+    }
+
+    #[test]
+    fn the_order_settles_two_minutes_after_any_car_pits() {
+        // Qatar 2026, lap 11: the seven cars ahead of car 16 pitted under the
+        // VSC, and it went from P8 to P1 in one update.
+        let mut race = race();
+        race.apply_timing(&RaceState {
+            recorded_at: "2025-11-09T17:20:00.000Z".into(),
+            pit_in: true,
+            ..update(44)
+        })
+        .unwrap();
+        assert!(!race.order_settled("2025-11-09T17:20:25.000Z"));
+        assert!(race.order_settled("2025-11-09T17:22:01.000Z"));
+    }
+
+    #[test]
+    fn an_unreadable_time_is_not_judged() {
+        assert!(!race().order_settled("yesterday"));
     }
 
     #[test]

@@ -204,11 +204,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         let outcome = {
                             let mut live = state.live.write().await;
 
+                            let settled = live.order_settled(&race_state.recorded_at);
                             let verdict = live
                                 .drivers
                                 .get(&race_state.driver_number)
                                 .map_or(Ok(Verdict::Fresh), |previous| {
-                                    plausibility::check(previous, &race_state)
+                                    plausibility::check(previous, &race_state, settled)
                                 });
 
                             match verdict {
