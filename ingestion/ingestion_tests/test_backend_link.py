@@ -326,6 +326,39 @@ class RecordingSink:
         self.weather.append(payload)
 
 
+def test_a_reconnect_snapshot_is_stamped_on_f1s_clock():
+    # Qatar 2026: F1 dropped the connection at 16:40:12. Stamped with the
+    # wall clock (about 2 s ahead of F1's timestamps), the new snapshot
+    # looked newer than the frames after it, and the backend nacked each
+    # car's next update as going back in time.
+    sink = RecordingSink()
+    p = Pipeline(sink)
+    p.snapshot(session_snapshot())
+    p.frame(
+        "TimingData",
+        {"Lines": {"44": {"Sectors": {"1": {"Value": "35.877"}}}}},
+        "2025-11-09T17:30:00Z",
+    )
+    before = len(sink.updates)
+
+    again = session_snapshot()
+    again["Heartbeat"] = {"Utc": "2025-11-09T17:29:50.1234567Z"}
+    p.snapshot(again)
+
+    # The newest F1 time seen beats the snapshot's older heartbeat.
+    stamps = {u["recorded_at"] for u in sink.updates[before:]}
+    assert stamps == {"2025-11-09T17:30:00.000Z"}
+
+
+def test_a_first_snapshot_is_stamped_with_its_heartbeat():
+    sink = RecordingSink()
+    p = Pipeline(sink)
+    snap = session_snapshot()
+    snap["Heartbeat"] = {"Utc": "2025-11-09T17:00:00Z"}
+    p.snapshot(snap)
+    assert {u["recorded_at"] for u in sink.updates} == {"2025-11-09T17:00:00.000Z"}
+
+
 def test_pipeline_sends_session_once_and_updates_per_change():
     sink = RecordingSink()
     p = Pipeline(sink)

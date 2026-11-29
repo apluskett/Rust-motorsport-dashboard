@@ -594,3 +594,16 @@ the format and the explanation requirement.
   races, 2 qualifying, 1 practice): no jumps rejected. Known gap: a spin
   under green is still rejected until the car next crosses the line
 - **PR:** #38
+
+## Snapshots stamped on F1's clock — ingestion pipeline.py (_snapshot_time)
+- **Source:** Claude (Claude Code), at Alex's request. Found replaying the
+  2026 Qatar race capture through #37's plausibility check
+- **What it's for:** The Subscribe snapshot carries no times, so its timing
+  updates, track status and weather were stamped with the wall clock, which
+  runs about 2 s ahead of F1's own timestamps. After a reconnect (Qatar,
+  16:40) each car's next updates then looked older than the snapshot's and
+  were nacked as `implausible`; an export of a capture was worse, stamped
+  with the time of the export. Snapshots now take the later of their
+  Heartbeat time and the newest frame time seen. On the Qatar export:
+  11,454 such nacks before, none after. Covered by two tests
+- **PR:** #38

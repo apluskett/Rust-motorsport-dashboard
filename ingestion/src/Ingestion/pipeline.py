@@ -18,6 +18,7 @@ from shaping import (
     FeedState,
     LapEvent,
     ShapeError,
+    parse_utc,
     race_control_messages,
     shape_car_positions,
     shape_race_control,
@@ -69,20 +70,48 @@ class Pipeline:
         self._session_error: str | None = None
         self._track_status: str | None = None
         self._weather: dict | None = None
+        # Newest F1 timestamp seen on any frame: F1's own clock.
+        self._clock: datetime | None = None
 
     def snapshot(self, snapshot: dict) -> None:
         """The Subscribe snapshot: full state for every topic."""
         changed = self.state.apply_snapshot(snapshot)
+        at = self._snapshot_time(snapshot)
         self._update_session()
         if "TrackStatus" in snapshot:
-            self._update_track_status(None)
+            self._update_track_status(at)
         if "WeatherData" in snapshot:
-            self._update_weather(None)
+            self._update_weather(at)
         self._send_race_control(snapshot.get("RaceControlMessages"))
-        self._emit(changed, None)
+        self._emit(changed, at)
+
+    def _snapshot_time(self, snapshot: dict) -> str | None:
+        """When the snapshot is from, on F1's clock. Its entries carry no
+        times, and the wall clock runs about 2 s ahead of F1's timestamps
+        (the feed's own delay). Stamped with the wall clock, a reconnect's
+        snapshot looked newer than the frames after it, and the backend
+        nacked each car's next update as older than the stored one. F1's
+        clock here is the snapshot's Heartbeat or the newest frame time
+        seen, whichever is later; with neither, the wall clock (None)."""
+        times = [self._clock] if self._clock else []
+        heartbeat = snapshot.get("Heartbeat")
+        utc = heartbeat.get("Utc") if isinstance(heartbeat, dict) else None
+        if isinstance(utc, str):
+            try:
+                times.append(parse_utc(utc))
+            except ShapeError:
+                pass
+        return max(times).isoformat() if times else None
 
     def frame(self, topic: str, payload: Any, timestamp: str | None = None) -> None:
         """One feed frame. timestamp is F1's, if the frame carried one."""
+        if isinstance(timestamp, str):
+            try:
+                at = parse_utc(timestamp)
+            except ShapeError:
+                at = None
+            if at is not None and (self._clock is None or at > self._clock):
+                self._clock = at
         if topic == "Position.z":
             self._send_positions(payload)
             return
