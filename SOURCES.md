@@ -357,4 +357,4 @@ the format and the explanation requirement.
   The comparison document sets the container count against a conventional
   redundancy-heavy build and argues which reasons to replicate this design
   removes and which three it does not
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/40)>; the writeup goes in the PR description
