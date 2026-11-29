@@ -113,7 +113,7 @@ pub enum LiveError {
 }
 
 /// Milliseconds since the Unix epoch, from an RFC 3339 timestamp.
-fn epoch_ms(timestamp: &str) -> Option<i64> {
+pub(super) fn epoch_ms(timestamp: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|t| t.timestamp_millis())

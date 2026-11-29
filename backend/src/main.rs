@@ -14,6 +14,7 @@ mod strategy;
 
 use crate::app::AppState;
 use crate::race_state::live::LiveError;
+use crate::race_state::plausibility::{self, Implausible, Verdict};
 use crate::race_state::state::{CarPositions, RaceMessage, RaceState, SessionStart, TrackStatus};
 use crate::snapshots::EntryKind;
 
@@ -86,6 +87,19 @@ async fn health_handler() -> &'static str {
 
 async fn ingest_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+/// What became of one timing update inside the live-race lock.
+enum Outcome {
+    /// Stored and the simulator was told.
+    Applied,
+    /// The same sample again. A replay or a reconnect resending its
+    /// buffer, so there is nothing to store and nothing to complain about.
+    Duplicate,
+    /// Well formed, but it could not have happened.
+    Implausible(Implausible),
+    /// The live race itself refused it.
+    Live(LiveError),
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
@@ -184,26 +198,85 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 
                         // Update the live race before persisting, so a database
                         // outage doesn't stop predictions.
-                        let applied = {
+                        // Judged and applied under one lock: checking first and
+                        // applying after would let two connections both pass a
+                        // check against the same stored sample.
+                        let outcome = {
                             let mut live = state.live.write().await;
-                            let result = live.apply_timing(&race_state);
-                            if result.is_ok() {
-                                state.race_changed(live.version);
-                            }
-                            result
-                        };
-                        if let Err(LiveError::UnknownDriver(number)) = applied {
-                            eprintln!("Unknown driver {number} in timing_update seq {seq}");
 
-                            if !send_response(
-                                &mut socket,
-                                RaceResponse::nack(seq, "unknown_driver_number"),
-                            )
-                            .await
-                            {
-                                break;
+                            let verdict = live
+                                .drivers
+                                .get(&race_state.driver_number)
+                                .map_or(Ok(Verdict::Fresh), |previous| {
+                                    plausibility::check(previous, &race_state)
+                                });
+
+                            match verdict {
+                                Err(reason) => Outcome::Implausible(reason),
+                                Ok(Verdict::Duplicate) => Outcome::Duplicate,
+                                Ok(Verdict::Fresh) => match live.apply_timing(&race_state) {
+                                    Ok(()) => {
+                                        state.race_changed(live.version);
+                                        Outcome::Applied
+                                    }
+                                    Err(error) => Outcome::Live(error),
+                                },
                             }
-                            continue;
+                        };
+
+                        match outcome {
+                            Outcome::Applied => {}
+
+                            Outcome::Duplicate => {
+                                // Ack so a careful sender stops retrying, then
+                                // skip the write: the stored sample is already
+                                // this one.
+                                if !send_response(&mut socket, RaceResponse::ack(seq)).await {
+                                    break;
+                                }
+                                continue;
+                            }
+
+                            Outcome::Implausible(reason) => {
+                                eprintln!(
+                                    "Implausible timing update seq {seq} for driver {}: {reason}",
+                                    race_state.driver_number
+                                );
+
+                                if !send_response(
+                                    &mut socket,
+                                    RaceResponse::nack(seq, "implausible"),
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+
+                            Outcome::Live(error) => {
+                                let reason = match &error {
+                                    LiveError::UnknownDriver(number) => {
+                                        eprintln!(
+                                            "Unknown driver {number} in timing_update seq {seq}"
+                                        );
+                                        "unknown_driver_number"
+                                    }
+                                    LiveError::BadTimestamp(at) => {
+                                        eprintln!(
+                                            "Unreadable recorded_at {at:?} in timing_update seq {seq}"
+                                        );
+                                        "malformed"
+                                    }
+                                };
+
+                                if !send_response(&mut socket, RaceResponse::nack(seq, reason))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
                         }
 
                         // Buffer for snapshot capture even if the database is down.

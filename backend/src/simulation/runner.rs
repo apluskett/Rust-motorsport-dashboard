@@ -36,6 +36,7 @@ use super::monte_carlo::{DriverOutcome, SimConfig, simulate};
 use super::tyre_fit::{self, FitLap, TyreFit};
 use crate::app::AppState;
 use crate::race_state::live::LiveRace;
+use crate::race_state::plausibility;
 use crate::race_state::state::{FlagState, RaceControl, SessionStatus, Weather};
 use crate::strategy::{self, StrategyOption};
 
@@ -532,6 +533,14 @@ pub fn run_once(
     mut inputs: RunInputs,
     settings: &RunnerSettings,
 ) -> Result<PredictionRecord, String> {
+    // A contradictory field simulates fine and returns uniform
+    // probabilities, which look like a real prediction and are not one.
+    // Skipping the run leaves the live board up with a reason, which is
+    // what the runner does with any Err from here.
+    if let Some(fault) = plausibility::field_fault(inputs.drivers.iter().map(|d| d.position)) {
+        return Err(fault.to_string());
+    }
+
     let fit = settings
         .fit_tyres
         .then(|| tyre_fit::fit(&inputs.laps, &SimConfig::default()));
