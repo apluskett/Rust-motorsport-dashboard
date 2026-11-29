@@ -567,3 +567,15 @@ the format and the explanation requirement.
   models in `testing/` now run sane races. The live backend races on the
   tyre model today, so this protects the ONNX path for when it's wired in
 - **PR:** #38
+
+## Position-jump check skips updates with no lap number — backend race_state/plausibility.rs (same_lap)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Found in the #37 review
+- **What it's for:** #37's check rejects a jump of more than 6 places on the
+  same lap. "Same lap" was `previous.lap_number == update.lap_number`, which
+  is also true when both are missing, as they are for every car before its
+  first line crossing. Updates at the start of a race were then nacked as
+  `implausible` (car 55 in the 2026 Las Vegas replay). The jump is now
+  judged only when both lap numbers are known and equal. Covered by two unit
+  tests
+- **PR:** #38

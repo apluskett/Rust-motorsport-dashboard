@@ -118,9 +118,15 @@ pub fn check(previous: &DriverLive, update: &RaceState) -> Result<Verdict, Impla
 
     // A pit entry or exit legitimately moves a car most of the field, and
     // so does crossing the line onto a new lap. Only a jump with neither
-    // explanation is impossible.
+    // explanation is impossible. With a lap number missing on either side
+    // we can't tell whether a lap was crossed, so the jump is let through:
+    // F1 sends no lap number before a car's first crossing, and the field
+    // sorts itself out over the opening laps exactly then.
     let pitting = update.pit_in || update.pit_out || previous.pit_in || previous.pit_out;
-    let same_lap = previous.lap_number == update.lap_number;
+    let same_lap = matches!(
+        (previous.lap_number, update.lap_number),
+        (Some(from), Some(to)) if from == to
+    );
 
     if let (Some(from), Some(to)) = (previous.position, update.position)
         && !pitting
@@ -280,6 +286,27 @@ mod tests {
         // change there is ordinary, not an injected fault.
         let verdict = check(&stored(2, 32, T1), &update(19, 33, T2));
         assert_eq!(verdict, Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_with_no_lap_numbers_is_allowed() {
+        // The start of a race: no car has crossed the line yet, so neither
+        // update carries a lap number, and a car can drop through the field
+        // (car 55 in the 2026 Las Vegas replay).
+        let mut before = stored(2, 0, T1);
+        before.lap_number = None;
+        let mut after = update(19, 0, T2);
+        after.lap_number = None;
+
+        assert_eq!(check(&before, &after), Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_with_one_lap_number_missing_is_allowed() {
+        let mut after = update(19, 0, T2);
+        after.lap_number = None;
+
+        assert_eq!(check(&stored(2, 32, T1), &after), Ok(Verdict::Fresh));
     }
 
     #[test]
