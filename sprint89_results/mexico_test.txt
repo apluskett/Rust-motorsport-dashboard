@@ -1,0 +1,25 @@
+2026-11-29 09:31:07,077 [INFO] Connected to backend at ws://localhost:3100/ingest
+2026-11-29 09:31:07,083 [INFO] No session_start yet: DriverList is empty
+2026-11-29 09:31:07,084 [INFO] Track status: green at 2026-11-03T04:50:16.344Z
+2026-11-29 09:31:07,084 [INFO] Session: 2026 Mexico City Grand Prix R, 22 drivers, total_laps=None
+2026-11-29 09:31:07,086 [INFO] Session: 2026 Mexico City Grand Prix R, 22 drivers, total_laps=71
+2026-11-29 09:31:07,100 [INFO] Track status: yellow at 2026-11-03T05:04:31.931Z
+2026-11-29 09:31:07,101 [INFO] Track status: green at 2026-11-03T05:04:36.257Z
+2026-11-29 09:31:07,106 [INFO] Reached lap 2; replaying at 20.0x
+2026-11-29 09:31:30,290 [INFO] Track status: yellow at 2026-11-03T05:12:04.258Z
+2026-11-29 09:31:31,106 [INFO] Track status: vsc at 2026-11-03T05:12:18.847Z
+2026-11-29 09:31:39,486 [INFO] Track status: vsc_ending at 2026-11-03T05:14:55.458Z
+2026-11-29 09:31:40,081 [INFO] Track status: green at 2026-11-03T05:15:06.435Z
+2026-11-29 09:34:20,797 [INFO] Track status: yellow at 2026-11-03T06:04:04.749Z
+2026-11-29 09:34:21,618 [INFO] Track status: safety_car at 2026-11-03T06:04:19.691Z
+2026-11-29 09:34:27,784 [INFO] Track status: red at 2026-11-03T06:06:15.669Z
+2026-11-29 09:34:34,101 [INFO] Track status: green at 2026-11-03T06:08:17.482Z
+2026-11-29 09:34:34,397 [INFO] Track status: yellow at 2026-11-03T06:08:23.371Z
+2026-11-29 09:35:59,977 [INFO] Track status: green at 2026-11-03T06:36:54.676Z
+2026-11-29 09:36:26,075 [INFO] Track status: safety_car at 2026-11-03T06:45:34.058Z
+2026-11-29 09:36:31,159 [INFO] Track status: green at 2026-11-03T06:47:10.020Z
+2026-11-29 09:36:36,313 [INFO] Track status: yellow at 2026-11-03T06:48:49.516Z
+2026-11-29 09:36:36,406 [INFO] Track status: green at 2026-11-03T06:48:51.130Z
+2026-11-29 09:36:36,406 [INFO] Track status: yellow at 2026-11-03T06:48:51.130Z
+2026-11-29 09:37:20,019 [INFO] Fed 55229 frames in 373s; waiting for the backend to ack
+2026-11-29 09:37:20,066 [INFO] Done. pipeline={'track_status': 18, 'timing_updates': 26954} link={'acked_session_start': 1, 'acked_track_status': 18, 'acked_timing_update': 26954, 'acked_heartbeat': 19}

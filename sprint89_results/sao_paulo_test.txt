@@ -1,0 +1,20 @@
+2026-11-29 09:08:05,847 [INFO] Connected to backend at ws://localhost:3100/ingest
+2026-11-29 09:08:05,852 [INFO] No session_start yet: DriverList is empty
+2026-11-29 09:08:05,852 [INFO] Track status: yellow at 2026-11-08T16:09:39.496Z
+2026-11-29 09:08:05,853 [INFO] Session: 2026 Sπo Paulo Grand Prix R, 22 drivers, total_laps=71
+2026-11-29 09:08:05,854 [INFO] Track status: green at 2026-11-08T16:15:04.383Z
+2026-11-29 09:08:05,858 [INFO] Track status: yellow at 2026-11-08T16:22:52.161Z
+2026-11-29 09:08:05,860 [INFO] Track status: green at 2026-11-08T16:23:37.776Z
+2026-11-29 09:08:05,869 [INFO] Track status: yellow at 2026-11-08T16:31:51.847Z
+2026-11-29 09:08:05,869 [INFO] Track status: green at 2026-11-08T16:37:59.357Z
+2026-11-29 09:08:05,888 [INFO] Reached lap 2; replaying at 20.0x
+2026-11-29 09:09:21,106 [INFO] Track status: yellow at 2026-11-08T17:28:01.967Z
+2026-11-29 09:09:21,510 [INFO] Track status: green at 2026-11-08T17:28:09.392Z
+2026-11-29 09:09:31,697 [INFO] Track status: yellow at 2026-11-08T17:31:16.828Z
+2026-11-29 09:09:32,008 [INFO] Track status: green at 2026-11-08T17:31:22.562Z
+2026-11-29 09:12:22,472 [INFO] Track status: yellow at 2026-11-08T18:23:16.280Z
+2026-11-29 09:12:22,595 [INFO] Track status: green at 2026-11-08T18:23:18.546Z
+2026-11-29 09:12:33,744 [INFO] Track status: yellow at 2026-11-08T18:26:46.648Z
+2026-11-29 09:12:34,131 [INFO] Track status: green at 2026-11-08T18:26:53.881Z
+2026-11-29 09:13:45,614 [INFO] Fed 73265 frames in 340s; waiting for the backend to ack
+2026-11-29 09:13:45,720 [INFO] Done. pipeline={'track_status': 14, 'timing_updates': 28406} link={'acked_session_start': 1, 'acked_track_status': 14, 'acked_timing_update': 28406, 'acked_heartbeat': 5}
