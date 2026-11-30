@@ -4,10 +4,8 @@
 # Run from the repo root:
 #   docker compose -f docker/docker-compose.yml up --build
 #
-# That starts db, backend and ingestion. The frontend sits behind a
-# profile because frontend/ does not exist yet — it joins the default set
-# the moment there is code and a Dockerfile for it:
-#   docker compose -f docker/docker-compose.yml --profile frontend up --build
+# That starts db, backend, frontend and ingestion. The dashboard is then
+# at http://localhost:3369 and the backend at http://localhost:3000.
 #
 # Build contexts are `..` (the repo root) so each Dockerfile can COPY from
 # any crate. Image references are fully qualified (docker.io/library/...)
@@ -40,9 +38,9 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # Runs once, on first init of an empty volume. Good enough for Epoch 1;
-      # sqlx migrate becomes the real path before anyone has data worth keeping.
-      - ../migrations:/docker-entrypoint-initdb.d:ro
+      # No migrations mount: the backend applies migrations/ at startup
+      # (sqlx, see backend/src/main.rs), so a new 000N_*.sql reaches an
+      # existing database without wiping it.
     healthcheck:
       # Other services wait on this rather than racing Postgres at startup.
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-msd} -d ${POSTGRES_DB:-motorsport}"]
@@ -69,9 +67,17 @@ services:
       FOCUS_DRIVER: ${FOCUS_DRIVER:-}
       SIM_ITERATIONS: ${SIM_ITERATIONS:-10000}
       SIM_MIN_INTERVAL_MS: ${SIM_MIN_INTERVAL_MS:-2000}
+      # Historic mode: raw F1 captures uploaded from the dashboard are
+      # shaped by ingestion (backend/src/replays.rs).
+      SHAPER_URL: http://ingestion:8765/shape
+      # Snapshot captures (backend/src/datalake.rs): files, apart from db.
+      DATA_LAKE_DIR: /lake
     volumes:
       # predictions.jsonl lands here.
       - backenddata:/data
+      # The snapshot data lake. Its own volume, so it outlives a database
+      # wipe and can be mounted read-only by anything that exports it.
+      - datalake:/lake
     ports:
       - "${BACKEND_PORT:-3000}:3000"
     healthcheck:
@@ -129,9 +135,15 @@ services:
     environment:
       BACKEND_WS_URL: ws://backend:3000/ingest
       FASTF1_CACHE: /cache
+      # Shapes historic-mode uploads for the backend (shape_server.py).
+      # Inside the compose network only; no host port.
+      SHAPE_PORT: "8765"
       # Optional: F1 account for an authenticated feed and archive replays.
       F1_USERNAME: ${F1_USERNAME:-}
       F1_PASSWORD: ${F1_PASSWORD:-}
+      # Track maps from F1's archive (track_outline.py), cached in
+      # /cache/track_outlines; "off" leaves the dashboard to learn them.
+      TRACK_OUTLINES: ${TRACK_OUTLINES:-on}
     volumes:
       - fastf1cache:/cache
       # Raw frames for replay. A named volume, not a bind mount: the image's
@@ -145,6 +157,7 @@ services:
         max-file: "3"
 
 volumes:
+  datalake:
   pgdata:
   fastf1cache:
   captures:

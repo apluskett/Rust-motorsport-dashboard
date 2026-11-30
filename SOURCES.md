@@ -358,3 +358,260 @@ the format and the explanation requirement.
   redundancy-heavy build and argues which reasons to replicate this design
   removes and which three it does not
 - **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/pull/40)>; the writeup goes in the PR description
+## Track map picked from the session's circuit
+- **Source:** Claude, at Alex's request
+- **What it's for:** The map was hard-wired to Interlagos. `frontend/src/track.rs`
+  `for_event` picks the outline from the session's event name, and a circuit
+  with no outline shows no map rather than the wrong one (`view.track` is now
+  optional). `frontend/src/bridge.rs` remembers the current circuit so a page
+  load draws the right map; the car feed carries `data-circuit` and the page
+  script (`layout.rs`) reloads once when the live circuit no longer matches
+  the map on screen (at most once every 10 s, so it can't loop). Needed for
+  the Las Vegas live test; the Vegas outline itself still has to be built
+  with `scripts/build_track_outline.py` and added to `OUTLINES`
+- **PR:** #38
+
+## ingestion/src/Ingestion/fastf1_client.py — live Position.z fix
+- **Source:** Claude, at Alex's request
+- **What it's for:** The live client decompressed every `.z` frame for a
+  debug log and then returned, so `Position.z` never reached the pipeline
+  and the track map never moved in a live session (replays worked because
+  `replay.py` feeds the pipeline directly). `Position.z` now goes to the
+  pipeline, which decodes it; other `.z` topics are still only counted.
+  Test: `ingestion_tests/test_process_message.py`
+- **PR:** #38
+
+## frontend/src/bridge.rs — map hides cars in the pits; gap spacing races only
+- **Source:** Claude, at Alex's request
+- **What it's for:** Found in the Las Vegas FP1 live test. F1 reports cars in
+  the pit lane and garage as "on track", so the map drew every garaged car in a
+  pile at the pit building; cars the tower marks PIT (`in_pit`) are now left
+  off the map. The fallback that places cars by gap to the leader (for
+  recordings without positions) now runs in races only: in practice and
+  qualifying the gap is to the fastest lap, which put P1 on the start line
+- **PR:** #38
+
+## backend/src/main.rs, build.rs, docker/ — sqlx migrations at startup
+- **Source:** Claude (Claude Code), at Alex's request (TODO 0.1.0)
+- **What it's for:** The backend runs `sqlx::migrate!("../migrations")` before
+  serving, so a new `000N_*.sql` reaches a database that keeps its data; the
+  `db` container no longer mounts `migrations/`. `build.rs` makes cargo rebuild
+  when a migration changes. Rules for writing migrations are in CONVENTIONS.md.
+  A database built the old way needs one wipe (no `_sqlx_migrations` table)
+- **PR:** #38
+
+## backend/src/simulation/tyre_fit.rs, monte_carlo.rs (TyreParams), grid.rs, runner.rs, race_state/live.rs (lap history)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `simulation/` and `race_state/` for this
+- **What it's for:** Tyre wear, compound pace gaps, fuel effect, dirty-air
+  penalty and per-driver wear fitted to the race before every simulation run:
+  one ridge regression (Bayesian posterior mean with the old constants as
+  priors) over every clean lap. Tyre life is a detected wear cliff, else a
+  Kaplan-Meier median of this race's stint lengths. The overtake margin is
+  the threshold that best explains which close laps became passes (probit
+  likelihood under the engine's lap noise). `TYRE_FIT=off` restores the fixed
+  priors. Kaplan-Meier and ridge regression are textbook methods; the normal
+  CDF uses Abramowitz & Stegun 7.1.26
+- **PR:** #38
+
+## backend/src/simulation/backtest.rs, ingestion replay.py export
+- **Source:** Claude (Claude Code), at Alex's request
+- **What it's for:** `replay.py export` shapes a capture into contract messages
+  with no backend; the backtest plays whole races through `LiveRace` and the
+  runner and scores predictions (position log loss, place error, winner log
+  loss, pit-lap error) against the result. On 2025 São Paulo, 2026 Mexico City
+  and 2026 Las Vegas: log loss 2.569 -> 2.466, place error 2.42 -> 2.34,
+  winner log loss 1.78 -> 1.27, pit-lap error 6.5 -> 6.5 laps
+- **PR:** #38
+
+## Session status: contracts/, shaping.py, pipeline.py, backend race_state/state.rs, live.rs, runner.rs, frontend
+- **Source:** Claude (Claude Code), at Alex's request (TODO, Las Vegas follow-ups);
+  F1 SessionStatus values checked against captures/2026-11-01.jsonl and
+  2026-11-22.jsonl
+- **What it's for:** `session_start.status`; the backend holds predictions,
+  strategy, tyre wear and gaps until lights out and freezes them under a red
+  flag (Aborted or TrackStatus 5). Ingestion trusts `SessionData.StatusSeries`
+  over `SessionInfo`, which F1 sent with a stale "Started" an hour early
+- **PR:** #38
+
+## Settings menu and historic mode: frontend header.rs, layout.rs, historic.rs, bridge.rs, routes.rs, dashboard.css; backend replays.rs, api/replays.rs, race_state/feed.rs; ingestion shape_server.py
+- **Source:** Claude (Claude Code), at Alex's request (TODO 1)
+- **What it's for:** A gear menu with a system/dark/light theme and a
+  live/historic switch. Historic mode replays a viewer's own file (a raw
+  capture, shaped by ingestion's `/shape`, or contract messages) through a
+  private `Feed`/`LiveRace` and the same engine, for that viewer only, with
+  nothing written to the database; an orange banner marks it not live
+- **PR:** #38
+
+## backend/src/datalake.rs, api/snapshots.rs, migrations/0002 — snapshot data lake
+- **Source:** Claude (Claude Code), at Alex's request (Sprint 9)
+- **What it's for:** Captures are immutable files partitioned by
+  season/event/session in their own volume (temp file, fsync, rename; never
+  overwritten), indexed in `captures` afterwards, so a capture survives a
+  database outage and exports never read the race database
+- **PR:** #38
+
+## testing/ and backend/src/simulation/adversarial.rs — fault-injection harness
+- **Source:** Claude (Claude Code), at Alex's request (Sprint 7)
+- **What it's for:** 11 adversarial data scenarios run against a backend
+  (CRASH/INSANE/STALLED/ACCEPTED/HANDLED verdicts), and 16 malformed ONNX models
+  run through the real loader and engine. Found the ONNX environment bug below
+- **PR:** #38
+
+## backend/src/simulation/machine_learning_handler.rs — one ONNX environment
+- **Source:** Claude (Claude Code); behaviour checked in ort 2.0.0-rc.15's
+  `environment.rs` (`CURRENT_ENV` is a `OnceLock`)
+- **What it's for:** ONNX Runtime allows one environment per process, ever;
+  the loader built one per call, so every load after the first failed. It is
+  now built once in a `LazyLock`
+- **PR:** #38
+
+## backend/src/integration_tests.rs, frontend routes.rs tests — Sprint 8
+- **Source:** Claude (Claude Code), at Alex's request; `#[sqlx::test]` from
+  the sqlx docs
+- **What it's for:** The real app on a local port against a fresh Postgres per
+  test: ingest/ack/persist, every nack, browser predictions, snapshots and the
+  lake, historic replays writing nothing, migrations idempotent; the frontend
+  against a stub backend
+- **PR:** #38
+
+## ingestion backend_link.py, replay.py — lossless --speed 0 replays
+- **Source:** Claude (Claude Code), found in the Sprint 9 bug bash
+- **What it's for:** A session change waits for the old session's queued
+  updates; replays wait for the connection and apply backpressure instead of
+  letting the link's queue drop the oldest
+- **PR:** #38
+
+## Top bar: driver menu, weather, flag colours; per-viewer focus — frontend bridge.rs, header.rs, layout.rs, dashboard.css; backend app.rs (Watched), api/ws.rs, runner.rs; contracts race_control + weather; ingestion shaping.py, pipeline.py, backend_link.py
+- **Source:** Claude (Claude Code), at Alex's request. Flag and weather
+  fields checked against F1's RaceControlMessages and WeatherData in the
+  2025-2026 captures
+- **What it's for:** Each viewer picks their own car in the top-left menu;
+  the bridge renders every update around it and tells the backend which cars
+  are watched, so strategy is compared for them too (up to 4). The top bar
+  takes the colour of the flag that car is seeing (red, black, safety car,
+  VSC, black-and-orange, black-and-white, blue, yellow, chequered), and
+  shows air/track temperature and the rest of the weather. Lap moved beside
+  the circuit name; corner numbers and the tyre stat removed
+- **PR:** #38
+
+## Top bar: the settings gear stays put — frontend dashboard.css
+- **Source:** Claude (Claude Code), at Alex's request
+- **What it's for:** The gear is pinned to the bar's last grid column, and a
+  green flag keeps its (empty) cell instead of `display: none`. Before, the
+  flag leaving the grid pulled the gear one column left, so in a replay,
+  where flags come and go, the gear jumped about
+- **PR:** #38
+
+## Track maps for any circuit — frontend track_builder.rs, track.rs (from_points), bridge.rs
+- **Source:** Claude (Claude Code), at Alex's request. Principal-axis
+  rotation is the textbook 2×2 covariance angle, ½·atan2(2σxy, σxx − σyy)
+- **What it's for:** A circuit with no committed outline gets one learned from
+  the session's own position feed: a car's trail from one line crossing (its
+  lap count ticks over) to the next, while it stays on track and out of the
+  pits, with no hole over 2 s, closing into a 2–8 km loop. A fast replay with
+  holes uses the least gappy of its first 3 rough laps. Turned so the long
+  side runs across the panel; cars use the same rotation, so they run along
+  it. Checked against the committed Interlagos outline using the recorded
+  2025 São Paulo records: mean 4.4 m, worst 19 m from FastF1's line. Learned
+  maps last for the life of the frontend process, one per event name
+- **PR:** #38
+
+## Track maps from F1's archive — contracts (track_outline), ingestion track_outline.py, pipeline.py, backend_link.py, replay.py, shape_server.py; backend race_state (state.rs, validation.rs, live.rs, feed.rs), main.rs, api/ws.rs, replays.rs; frontend track_builder.rs (register), bridge.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Data from F1's own live-timing archive
+  (`livetiming.formula1.com/static/`, signed in with FastF1's F1 account
+  support, as `replay.py archive` already does)
+- **What it's for:** On each event's first `session_start`, ingestion looks
+  the circuit up (F1's `Meeting.Circuit.Key`) in the archive: this meeting's
+  qualifying first, then the other sessions, then the same circuit a year
+  earlier. It takes the fastest lap that ran line to line on track, out of
+  the pits and with no hole in the samples, and sends it as a new contract
+  message, `track_outline` (raw F1 coordinates). The backend validates it,
+  keeps it for the event and sends it to every dashboard, first thing on
+  connect. The frontend draws it at once, even for a recording with no car
+  positions (cars then placed by gap). Outlines are cached on disk, so each
+  circuit is downloaded once. Background lookups never prompt for a sign-in;
+  `TRACK_OUTLINES=off` turns it off. Checked on the 2026 Singapore race file:
+  a 348-point, 4.8 km lap from qualifying (car 3, 91.1 s), accepted by the
+  schema and the backend
+- **PR:** #38
+
+## Cars move on a timing-only map — backend race_state/live.rs (lap_started_ms), simulation/runner.rs (clock_ms); frontend bridge.rs (cars_on_track)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/` and `simulation/`
+- **What it's for:** With no position feed (archive downloads made without
+  `Position.z`), cars were placed by gap behind a leader fixed on the line,
+  so the map never moved. Each car's line crossing is now timed from the
+  update that raised its lap count, records carry the race's own clock, and
+  a car is drawn (clock − crossing) / last lap time of the way round,
+  waiting just short of the line until timing says it crossed. A crossing
+  we didn't see (joined mid-lap) falls back to the gap behind the leader.
+  Checked on the 2026 Singapore race file: all 22 cars timed from lap 2
+- **PR:** #38
+
+## Chequered flag clears for the next qualifying part — backend race_state/live.rs (chequered)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`
+- **What it's for:** Qualifying is one session with three parts, and each
+  ends in a chequered flag. `chequered()` was true once any track chequered
+  had been shown, so after Q1 the dashboard treated Q2 and Q3 as finished.
+  It now looks at race control's latest track-wide chequered or green flag
+  (by race clock), and the "GREEN LIGHT - PIT EXIT OPEN" at the start of the
+  next part takes the chequered in. Races are unchanged: nothing green comes
+  after their chequered flag. Covered by a unit test; not yet checked
+  against a real qualifying feed
+- **PR:** #38
+
+## Fallback for nonsense model lap times — backend simulation/monte_carlo.rs (guarded_lap_time_s), simulation/adversarial.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `simulation/` and the fallback work
+- **What it's for:** The fault-injection harness found that a broken ONNX
+  model's lap times (NaN, infinite, zero, negative, 10^30 ms) went straight
+  into the Monte Carlo engine. Each lap a model predicts is now checked
+  against the built-in tyre model's lap for the same car: if it isn't a
+  finite number, or is under half or over double that, the engine uses the
+  tyre model's lap instead. Covered by unit tests, and all five garbage
+  models in `testing/` now run sane races. The live backend races on the
+  tyre model today, so this protects the ONNX path for when it's wired in
+- **PR:** #38
+
+## Position-jump check skips updates with no lap number — backend race_state/plausibility.rs (same_lap)
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Found in the #37 review
+- **What it's for:** #37's check rejects a jump of more than 6 places on the
+  same lap. "Same lap" was `previous.lap_number == update.lap_number`, which
+  is also true when both are missing, as they are for every car before its
+  first line crossing. Updates at the start of a race were then nacked as
+  `implausible` (car 55 in the 2026 Las Vegas replay). The jump is now
+  judged only when both lap numbers are known and equal. Covered by two unit
+  tests
+- **PR:** #38
+
+## Position-jump check only where a jump is odd — backend race_state/plausibility.rs (check), live.rs (order_settled, pit_lane_ms), main.rs
+- **Source:** Claude (Claude Code), at Alex's request; the team approved
+  agent-written code in `race_state/`. Exemptions chosen by Alex
+- **What it's for:** #37's check nacked real data. In the 2026 Qatar race
+  (lap 11, VSC) the seven cars ahead of Leclerc pitted and F1 moved him P8
+  to P1 in one update; the check rejected him for 85 s, which would also
+  have stopped predictions (two cars claiming one place). In qualifying,
+  where places follow lap times, it rejected 52 updates in São Paulo and 21
+  in Singapore. The jump is now judged only in a race, from the third lap
+  on, with no safety car, VSC or red flag and no car in the pit lane in the
+  last 2 minutes, and not for a retired car. Replayed over 8 sessions (5
+  races, 2 qualifying, 1 practice): no jumps rejected. Known gap: a spin
+  under green is still rejected until the car next crosses the line
+- **PR:** #38
+
+## Snapshots stamped on F1's clock — ingestion pipeline.py (_snapshot_time)
+- **Source:** Claude (Claude Code), at Alex's request. Found replaying the
+  2026 Qatar race capture through #37's plausibility check
+- **What it's for:** The Subscribe snapshot carries no times, so its timing
+  updates, track status and weather were stamped with the wall clock, which
+  runs about 2 s ahead of F1's own timestamps. After a reconnect (Qatar,
+  16:40) each car's next updates then looked older than the snapshot's and
+  were nacked as `implausible`; an export of a capture was worse, stamped
+  with the time of the export. Snapshots now take the later of their
+  Heartbeat time and the newest frame time seen. On the Qatar export:
+  11,454 such nacks before, none after. Covered by two tests
+- **PR:** #38

@@ -27,9 +27,10 @@ async fn send_test_updates(mut socket: WebSocket) {
         view.predictions[2].probability_pct = 20.0 - change; // P5
         view.predictions[3].probability_pct = 10.0 + change; // P6
         // Move each car forward around the circuit
+        let track = view.track.expect("the sample view has a track");
         for (car, progress) in view.cars_on_track.iter_mut().zip(&mut progress) {
             *progress = (*progress + 0.02) % 1.0;
-            [car.x, car.y] = view.track.point_at(*progress);
+            [car.x, car.y] = track.point_at(*progress);
         }
 
         // Generate both updated HTML panels

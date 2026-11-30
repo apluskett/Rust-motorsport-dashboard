@@ -1,0 +1,28 @@
+SPRINT 9 BUG REPORT
+
+ID: BUG-001
+Title: Incorrect track map during Las Vegas replay
+Component: Frontend track map
+Race: 2026 Las Vegas Grand Prix
+
+Steps to reproduce:
+1. Start the isolated backend on port 3100.
+2. Start the frontend on port 3469.
+3. Replay captures/2026-las-vegas-race.jsonl at 20x speed.
+4. Open the dashboard and inspect the track map.
+
+Actual result:
+The track map appears broken during the Las Vegas replay.
+
+Investigation:
+- The current branch only includes interlagos.json.
+- frontend/src/view.rs references track::interlagos().
+- The latest prediction record has null x/y coordinates.
+- Alex's PR #38 includes a Las Vegas circuit implementation.
+
+Expected result:
+The dashboard should display the correct circuit and show car positions
+using available telemetry or a clearly identified approximation.
+
+Status: OPEN
+Next action: Retest after Alex's PR #38 is integrated.

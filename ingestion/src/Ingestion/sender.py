@@ -11,6 +11,7 @@ TIMING = EXAMPLES / "timing_update.json"
 
 BACKEND_WS_URL = os.environ.get("BACKEND_WS_URL", "ws://localhost:3000/ingest")
 
+
 async def main():
     async with websockets.connect(BACKEND_WS_URL) as ws:
         for path in (SESSION, TIMING):

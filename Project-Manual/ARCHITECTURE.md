@@ -19,7 +19,7 @@ that code goes when someone writes it. Everything else is on disk today.
 
 ```
 /
-├── frontend/                        # [planned] Rust — "Rust Front End" box
+├── frontend/                        # Rust — "Rust Front End" box
 │   ├── src/
 │   │   ├── main.rs                  # Axum server entrypoint
 │   │   ├── routes/                  # HTTP routes serving Maud templates
@@ -30,7 +30,7 @@ that code goes when someone writes it. Everything else is on disk today.
 │   │   └── login.rs                 # credentials pipeline UI ("login" box)
 │   └── Cargo.toml
 │
-├── backend/                         # [planned] Rust — "Rust Back End" box
+├── backend/                         # Rust — "Rust Back End" box
 │   ├── src/
 │   │   ├── main.rs
 │   │   ├── race_state/              # owns the Race Data Handler + race state
@@ -85,13 +85,14 @@ that code goes when someone writes it. Everything else is on disk today.
 │   │                                #   from THIS directory, not the repo
 │   │                                #   root. A root .env is ignored.
 │   ├── .env                         # gitignored, local only
-│   ├── frontend.Dockerfile          # [planned]
-│   ├── backend.Dockerfile           # [planned]
-│   └── ingestion.Dockerfile         # [planned]
+│   ├── frontend.Dockerfile
+│   ├── backend.Dockerfile
+│   └── ingestion.Dockerfile
 │
-├── testing/                         # [planned] Epoch 3 fault-injection /
+├── testing/                         # Epoch 3 fault-injection /
 │                                    #   adversarial harness. Dev tooling,
 │                                    #   deliberately outside backend/
+│                                    #   (see testing/README.md)
 │
 ├── Project-Manual/                  # team process docs
 │   ├── ARCHITECTURE.md              # this file
@@ -101,7 +102,7 @@ that code goes when someone writes it. Everything else is on disk today.
 │   ├── AI_POLICY.md                 # where AI tooling is and isn't allowed
 │   └── CITATIONS.md                 # how to cite and write up sources
 │
-├── SOURCES.md                       # [planned] running summary of cited
+├── SOURCES.md                       # running summary of cited
 │                                    #   sources — see CITATIONS.md
 ├── SPRINT.md                        # 9-week sprint plan
 ├── README.md
@@ -164,12 +165,12 @@ repo talks to it directly.
 |---|---|
 | `sessions` | One row per FP/Quali/Race. Everything else hangs off this. |
 | `drivers` | Per session — car numbers and teams change between events. |
-| `timing_records` | High-volume ingest table. Sector times, positions, tyres. |
-| `state_snapshots` | What `db_writer/` persists from race state. JSONB. |
+| `timing_records` | Planned high-volume ingest table. **Not written yet**: timing updates go to `state_snapshots`. |
+| `state_snapshots` | Every validated timing update, whole, as JSONB (`trigger_reason = 'periodic'`). |
 | `prediction_runs` | One row per Monte Carlo execution, with `duration_ms`. |
 | `position_predictions` | Probability per driver per finishing position. |
 | `strategy_options` | Evaluated strategies — feeds the `#strategy` panel. |
-| `captures` | Capture-button output (trailing window, server-side). |
+| `captures` | The index of snapshot captures: where each file is in the data lake, and a summary. The captures themselves are files (see "Snapshot data lake"). |
 | `ingest_events` | Connect / disconnect / malformed. The uptime evidence trail. |
 
 Three choices worth knowing about before you add to this:
@@ -208,6 +209,34 @@ is settled.
 
 ---
 
+## Snapshot data lake
+
+The dashboard's capture buttons save the last N seconds of race data and
+predictions. Those captures are **files**, not database rows:
+
+```
+backend POST /snapshots ──> $DATA_LAKE_DIR/season=2026/event=las-vegas-grand-prix/session=r/
+                              2026-11-22T04-41-07.123Z_lap-34_15s.json   (created once, never rewritten)
+                        └─> captures row: lake_path + summary            (best effort)
+```
+
+- **Isolated from the race database.** The lake is its own volume
+  (`datalake`); a capture is written there first and indexed second, so
+  it still saves when Postgres is down (the reply says it isn't indexed),
+  and exporting captures never reads the database the live race writes.
+- **Immutable.** Files are created with `create_new`, written to a
+  temporary name and renamed into place, and never opened for writing
+  again. Two captures in the same millisecond get `-2`, not an overwrite.
+- **Partitioned** by season, event and session, the layout lake query
+  engines expect.
+- **Export**: `GET /snapshots` lists every capture, newest first;
+  `GET /snapshots/file?path=...` returns one (only paths inside the lake).
+
+Captures made before migration `0002` are `state_snapshots` rows with
+`trigger_reason = 'capture'` and stay there.
+
+---
+
 ## Container images
 
 All image references are **fully qualified** —
@@ -230,10 +259,9 @@ identically in dev and on the deployment host.
 Canonical does publish an Ubuntu-built Postgres
 (`docker.io/ubuntu/postgres:16-24.04_edge`), but it is not a drop-in:
 its entrypoint is Pebble, not the standard Postgres entrypoint, and it
-does not document `/docker-entrypoint-initdb.d` — the mechanism
-currently applying our schema. Switching to it today would most likely
-produce an empty database with no error. Revisit when migrations move
-to `sqlx migrate run` and the entrypoint stops mattering.
+does not document `/docker-entrypoint-initdb.d`. That no longer
+matters for the schema, since the backend applies migrations itself
+(below), so switching is now an image choice only.
 
 ---
 
@@ -243,7 +271,7 @@ From the repo root:
 
 ```bash
 cp docker/.env.example docker/.env
-docker compose -f docker/docker-compose.yml up -d db
+docker compose -f docker/docker-compose.yml up -d db backend
 docker compose -f docker/docker-compose.yml exec -T db \
   psql -U msd -d motorsport < scripts/verify_schema.sql
 ```
@@ -258,11 +286,11 @@ lives at `docker/.env`, not the repo root. A `.env` at the root is
 ignored and the file's built-in defaults are used instead — which fails
 silently and looks like it worked.
 
-The schema applies only against an empty volume. After a schema change
-you currently need
-`docker compose -f docker/docker-compose.yml down -v`, which drops the
-data. Fine while there is nothing to lose; this is the reason to move
-to `sqlx migrate run` before Epoch 2.
+The backend applies `migrations/` when it starts (`sqlx::migrate!`,
+compiled into the binary), so the `db` container must be up and the
+backend started once before the tables exist. A new migration file
+reaches an existing database on the next backend start without wiping
+it. See "Database Migrations" in CONVENTIONS.md for the rules.
 
 Containers reach the database at hostname `db`. Anything run from your
 own machine — sqlx-cli, psql, a GUI client — uses `localhost`. That
@@ -277,7 +305,7 @@ sudo apt install postgresql-16
 sudo -u postgres createuser --superuser msd
 sudo -u postgres psql -c "ALTER USER msd PASSWORD 'msd_dev_password';"
 sudo -u postgres createdb -O msd motorsport
-psql -U msd -d motorsport -f migrations/0001_initial_schema.sql
+# start the backend once (it applies migrations/), then:
 psql -U msd -d motorsport -f scripts/verify_schema.sql
 ```
 

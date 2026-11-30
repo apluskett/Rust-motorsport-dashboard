@@ -1,0 +1,23 @@
+2026-11-29 09:38:03,958 [INFO] No session_start yet: DriverList is empty
+2026-11-29 09:38:03,958 [INFO] Track status: yellow at 2026-11-22T03:06:40.072Z
+2026-11-29 09:38:03,958 [INFO] Session: 2026 Las Vegas Grand Prix R, 22 drivers, total_laps=50
+2026-11-29 09:38:03,960 [INFO] Track status: green at 2026-11-22T03:08:33.401Z
+2026-11-29 09:38:03,960 [INFO] Track status: yellow at 2026-11-22T03:09:07.910Z
+2026-11-29 09:38:03,960 [INFO] Track status: green at 2026-11-22T03:09:10.509Z
+2026-11-29 09:38:03,960 [INFO] Track status: yellow at 2026-11-22T03:09:11.904Z
+2026-11-29 09:38:03,960 [INFO] Track status: green at 2026-11-22T03:09:13.634Z
+2026-11-29 09:38:03,960 [INFO] Track status: yellow at 2026-11-22T03:09:14.972Z
+2026-11-29 09:38:03,960 [INFO] Track status: green at 2026-11-22T03:09:22.313Z
+2026-11-29 09:38:03,960 [INFO] Track status: yellow at 2026-11-22T03:10:02.904Z
+2026-11-29 09:38:03,975 [INFO] Track status: green at 2026-11-22T03:31:42.304Z
+2026-11-29 09:38:03,977 [INFO] Connected to backend at ws://localhost:3100/ingest
+2026-11-29 09:38:03,995 [INFO] Reached lap 2; replaying at 20.0x
+2026-11-29 09:39:36,029 [INFO] Track status: yellow at 2026-11-22T04:33:47.351Z
+2026-11-29 09:39:38,246 [INFO] Track status: safety_car at 2026-11-22T04:34:28.444Z
+2026-11-29 09:40:29,369 [INFO] Track status: green at 2026-11-22T04:50:36.922Z
+2026-11-29 09:41:36,002 [INFO] Track status: yellow at 2026-11-22T05:11:08.631Z
+2026-11-29 09:41:36,423 [INFO] Track status: green at 2026-11-22T05:11:16.343Z
+2026-11-29 09:42:27,761 [INFO] Track status: yellow at 2026-11-22T05:27:06.812Z
+2026-11-29 09:42:28,218 [INFO] Track status: green at 2026-11-22T05:27:15.173Z
+2026-11-29 09:43:21,165 [INFO] Fed 53562 frames in 317s; waiting for the backend to ack
+2026-11-29 09:43:21,180 [INFO] Done. pipeline={'track_status': 17, 'timing_updates': 25853} link={'acked_session_start': 1, 'acked_track_status': 17, 'acked_timing_update': 25853, 'acked_heartbeat': 6}

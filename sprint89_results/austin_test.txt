@@ -1,0 +1,28 @@
+2026-11-29 09:24:41,151 [INFO] No session_start yet: DriverList is empty
+2026-11-29 09:24:41,151 [INFO] Track status: yellow at 2026-10-25T19:06:57.350Z
+2026-11-29 09:24:41,152 [INFO] Session: 2026 United States Grand Prix R, 22 drivers, total_laps=56
+2026-11-29 09:24:41,153 [INFO] Track status: green at 2026-10-25T19:15:56.560Z
+2026-11-29 09:24:41,161 [INFO] Connected to backend at ws://localhost:3100/ingest
+2026-11-29 09:24:41,171 [INFO] Track status: yellow at 2026-10-25T19:32:13.734Z
+2026-11-29 09:24:41,171 [INFO] Track status: green at 2026-10-25T19:32:22.978Z
+2026-11-29 09:24:41,185 [INFO] Track status: yellow at 2026-10-25T20:04:44.060Z
+2026-11-29 09:24:41,187 [INFO] Track status: green at 2026-10-25T20:04:55.484Z
+2026-11-29 09:24:41,194 [INFO] Reached lap 2; replaying at 20.0x
+2026-11-29 09:24:41,936 [INFO] Track status: yellow at 2026-10-25T20:05:45.657Z
+2026-11-29 09:24:43,182 [INFO] Track status: vsc at 2026-10-25T20:06:08.704Z
+2026-11-29 09:24:43,899 [INFO] Track status: vsc_ending at 2026-10-25T20:06:22.385Z
+2026-11-29 09:24:44,442 [INFO] Track status: green at 2026-10-25T20:06:32.776Z
+2026-11-29 09:24:46,054 [INFO] Track status: yellow at 2026-10-25T20:07:02.760Z
+2026-11-29 09:24:47,516 [INFO] Track status: green at 2026-10-25T20:07:29.807Z
+2026-11-29 09:24:51,810 [INFO] Track status: yellow at 2026-10-25T20:08:49.471Z
+2026-11-29 09:24:53,886 [INFO] Track status: green at 2026-10-25T20:09:27.552Z
+2026-11-29 09:26:52,003 [INFO] Track status: yellow at 2026-10-25T20:45:50.176Z
+2026-11-29 09:26:52,198 [INFO] Track status: green at 2026-10-25T20:45:53.785Z
+2026-11-29 09:29:10,240 [INFO] Track status: yellow at 2026-10-25T21:28:36.988Z
+2026-11-29 09:29:10,906 [INFO] Track status: green at 2026-10-25T21:28:49.431Z
+2026-11-29 09:29:13,033 [INFO] Track status: yellow at 2026-10-25T21:29:29.447Z
+2026-11-29 09:29:13,384 [INFO] Track status: vsc at 2026-10-25T21:29:36.103Z
+2026-11-29 09:29:25,570 [INFO] Track status: vsc_ending at 2026-10-25T21:33:27.933Z
+2026-11-29 09:29:26,232 [INFO] Track status: green at 2026-10-25T21:33:40.539Z
+2026-11-29 09:30:06,170 [INFO] Fed 60290 frames in 325s; waiting for the backend to ack
+2026-11-29 09:30:06,275 [INFO] Done. pipeline={'track_status': 22, 'timing_updates': 25970} link={'acked_session_start': 1, 'acked_track_status': 22, 'acked_timing_update': 25970, 'acked_heartbeat': 3}

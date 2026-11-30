@@ -1,0 +1,28 @@
+SPRINT 9 - FAULT-INJECTION RESULTS
+Date: November 26, 2026
+Environment: Isolated Docker backend, localhost:3100
+
+SCENARIOS
+1. All drivers tied: 21 ACK, 0 NACK
+2. Impossible position jump: 22 ACK, 0 NACK
+3. Frozen positions: 101 ACK, 0 NACK
+4. Duplicate updates: 4 ACK, 0 NACK
+5. Invalid driver number: 1 ACK, 1 NACK
+6. Invalid lap time: 1 ACK, 1 NACK
+
+RESULTS
+- All six scenarios completed without communication errors.
+- Backend remained healthy after every scenario.
+- Invalid driver number was correctly rejected.
+- Invalid lap time was correctly rejected.
+
+FINDINGS
+- All-driver ties were accepted.
+- Impossible position jumps were accepted.
+- Frozen streams require further validation.
+- Duplicate-update behavior requires checking whether repeated samples are discarded.
+
+FOLLOW-UP
+- Verify Zack's Sprint 7 validation-hardening PR after integration.
+- Check whether implausible race states trigger a neutral fallback.
+- Confirm fallback events are logged.

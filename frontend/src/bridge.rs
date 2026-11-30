@@ -6,9 +6,17 @@
 //!
 //! ```text
 //! backend /ws (JSON) -> run(): one client connection, reconnects
-//!   -> render(): PredictionRecord -> DashboardView -> live_updates HTML
-//!   -> Live: replay history + broadcast -> browser_ws(): browsers on /ws
+//!   -> Live: replay history + broadcast of the JSON records
+//!   -> browser_ws(): each browser on /ws, rendered for that viewer's car:
+//!      render_for(): PredictionRecord + focus -> DashboardView -> HTML
 //! ```
+//!
+//! Each viewer picks their own car (the header's driver menu). The page
+//! sends `{"type": "focus", "driver": 81}`; that browser's updates are
+//! rendered around car 81 from then on, and the bridge tells the backend
+//! which cars are being watched (`{"type": "watch"}`) so it compares
+//! strategies for them too. With no choice, the backend's FOCUS_DRIVER is
+//! the car.
 //!
 //! Only the fields the panels need are read here; serde ignores the rest,
 //! so the backend can add fields without breaking the dashboard.
@@ -22,24 +30,28 @@ use axum::{
     },
     response::Response,
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::sync::{Mutex, broadcast, broadcast::error::RecvError};
+use tokio::sync::{Mutex, broadcast, broadcast::error::RecvError, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message as BackendMessage};
 
 use crate::live_updates::dashboard_update;
 use crate::replay::{Replay, ReplayBuffer, Update};
-use crate::track::TrackOutline;
+use crate::track::{self, TrackOutline};
 use crate::view::{
-    CarRole, DashboardView, Gap, PlacePrediction, Recommendation, SectorCell, SectorTimes,
-    TimeMark, TowerRow, TrackCar,
+    CarRole, DashboardView, FlagView, Gap, PlacePrediction, Recommendation, RosterEntry,
+    SectorCell, SectorTimes, TimeMark, TowerRow, TrackCar, WeatherView,
 };
 
 /// Positions shown for "our car": the most likely few, in position order.
 const FOCUS_POSITIONS_SHOWN: usize = 3;
 
-/// Lap time assumed for spacing dots until a real one arrives.
-const DEFAULT_LAP_S: f64 = 75.0;
+/// Race pace over a qualifying lap: an outline's reference lap is usually
+/// a flying lap, a few percent quicker than the race runs.
+const RACE_PACE_FACTOR: f64 = 1.05;
+/// Average lap speed assumed with no lap time at all, decimetres a second
+/// (55 m/s, about 200 km/h).
+const ASSUMED_SPEED_DM_S: f64 = 550.0;
 
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
@@ -51,6 +63,14 @@ const RESUME_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Live {
     updates: broadcast::Sender<Update>,
     history: Arc<Mutex<ReplayBuffer>>,
+    /// Circuit of the latest update, so a page load draws the map the
+    /// live feed is for (see `car_feed`'s `data-circuit`).
+    track: Arc<std::sync::RwLock<Option<&'static TrackOutline>>>,
+    /// Each connected browser's chosen car, by connection.
+    viewers: Arc<std::sync::Mutex<std::collections::BTreeMap<u64, u32>>>,
+    /// Every chosen car, for the backend (`run` sends it on change).
+    watched: Arc<watch::Sender<Vec<u32>>>,
+    next_viewer: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Live {
@@ -58,13 +78,44 @@ impl Live {
         Self {
             updates: broadcast::channel(16).0,
             history: Arc::new(Mutex::new(ReplayBuffer::new(100))),
+            track: Arc::new(std::sync::RwLock::new(None)),
+            viewers: Arc::default(),
+            watched: Arc::new(watch::channel(Vec::new()).0),
+            next_viewer: Arc::default(),
         }
     }
 
+    /// A browser chose a car (or `None`: back to the default).
+    fn set_viewer(&self, viewer: u64, driver: Option<u32>) {
+        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        match driver {
+            Some(d) => viewers.insert(viewer, d),
+            None => viewers.remove(&viewer),
+        };
+        let mut cars: Vec<u32> = viewers.values().copied().collect();
+        cars.sort_unstable();
+        cars.dedup();
+        self.watched.send_if_modified(|current| {
+            let changed = *current != cars;
+            *current = cars;
+            changed
+        });
+    }
+
+    /// The circuit the live feed is at; `None` before any update or for a
+    /// circuit with no outline.
+    pub fn track(&self) -> Option<&'static TrackOutline> {
+        *self.track.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_track(&self, track: Option<&'static TrackOutline>) {
+        *self.track.write().unwrap_or_else(|e| e.into_inner()) = track;
+    }
+
     // Store updates and broadcast them in sequence order.
-    async fn publish(&self, html: String) {
+    async fn publish(&self, json: String) {
         let mut history = self.history.lock().await;
-        let update = history.push(html);
+        let update = history.push(json);
 
         // Keep the lock until the broadcast is sent so that
         // concurrent publishers cannot reorder messages.
@@ -106,30 +157,62 @@ pub fn spawn(backend_url: String, live: Live) {
     tokio::spawn(run(backend_url, live));
 }
 
+fn watch_message(cars: &[u32]) -> String {
+    serde_json::json!({ "type": "watch", "drivers": cars }).to_string()
+}
+
 async fn run(url: String, live: Live) {
     let mut delay = Duration::from_secs(1);
+    let mut watched = live.watched.subscribe();
 
     loop {
         match connect_async(url.as_str()).await {
             Ok((mut stream, _)) => {
                 println!("Bridge connected to backend at {url}");
                 delay = Duration::from_secs(1);
+                // A fresh connection knows nothing of who's watching.
+                let cars = watched.borrow_and_update().clone();
+                if stream
+                    .send(BackendMessage::Text(watch_message(&cars).into()))
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
 
-                while let Some(message) = stream.next().await {
-                    match message {
-                        Ok(BackendMessage::Text(text)) => {
-                            if let Some(html) = render(text.as_str()) {
-                                live.publish(html).await;
+                loop {
+                    tokio::select! {
+                        message = stream.next() => match message {
+                            Some(Ok(BackendMessage::Text(text))) => {
+                                // The circuit's map: kept, and drawn by the
+                                // next record's page (its data-circuit changes).
+                                if crate::track_builder::register(text.as_str()) {
+                                    continue;
+                                }
+                                // Only dashboard records go out; their HTML is
+                                // made per browser, for its own car.
+                                if let Some((_, track)) = render_with_track(text.as_str()) {
+                                    // Before publishing, so a page loaded in
+                                    // reply to this update draws its circuit.
+                                    live.set_track(track);
+                                    live.publish(text.to_string()).await;
+                                }
                             }
-                        }
-
-                        Ok(BackendMessage::Close(_)) => break,
-
-                        Ok(_) => {}
-
-                        Err(error) => {
-                            eprintln!("Bridge lost the backend: {error}");
-                            break;
+                            Some(Ok(BackendMessage::Close(_))) | None => break,
+                            Some(Ok(_)) => {}
+                            Some(Err(error)) => {
+                                eprintln!("Bridge lost the backend: {error}");
+                                break;
+                            }
+                        },
+                        changed = watched.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            let cars = watched.borrow_and_update().clone();
+                            if stream.send(BackendMessage::Text(watch_message(&cars).into())).await.is_err() {
+                                break;
+                            }
                         }
                     }
                 }
@@ -149,14 +232,18 @@ async fn run(url: String, live: Live) {
 
 // --- Browser side ------------------------------------------------------------
 
-// Reconnecting browsers tell us their last processed sequence.
+// Reconnecting browsers tell us their last processed sequence, and the
+// car they're watching.
 #[derive(Debug, Deserialize)]
 struct ResumeRequest {
     #[serde(rename = "type")]
     kind: String,
     last_seq: u64,
+    #[serde(default)]
+    focus: Option<u32>,
 }
 
+#[cfg(test)]
 fn parse_resume(text: &str) -> Option<u64> {
     let request: ResumeRequest = serde_json::from_str(text).ok()?;
 
@@ -167,14 +254,44 @@ fn parse_resume(text: &str) -> Option<u64> {
     }
 }
 
-// Attach a sequence number to the HTML without changing the panels.
-fn frame(update: &Update, reset: bool) -> String {
-    format!(
+/// What a browser sent: a resume (with its car), or a new choice of car.
+#[derive(Debug, PartialEq)]
+enum FromBrowser {
+    Resume { last_seq: u64, focus: Option<u32> },
+    Focus(Option<u32>),
+}
+
+#[derive(Debug, Deserialize)]
+struct FocusRequest {
+    #[serde(rename = "type")]
+    kind: String,
+    driver: Option<u32>,
+}
+
+fn parse_browser(text: &str) -> Option<FromBrowser> {
+    if let Ok(r) = serde_json::from_str::<ResumeRequest>(text)
+        && r.kind == "resume"
+    {
+        return Some(FromBrowser::Resume {
+            last_seq: r.last_seq,
+            focus: r.focus,
+        });
+    }
+    let f: FocusRequest = serde_json::from_str(text).ok()?;
+    (f.kind == "focus").then_some(FromBrowser::Focus(f.driver))
+}
+
+// Render an update for this browser's car and attach its sequence number
+// without changing the panels. `None` if it doesn't render (never for a
+// record `run` accepted).
+fn frame(update: &Update, reset: bool, focus: Option<u32>) -> Option<String> {
+    let (html, _) = render_for(&update.body, focus)?;
+    Some(format!(
         "<!-- sprint6 seq={} reset={} -->\n{}",
         update.seq,
         if reset { 1 } else { 0 },
-        update.html
-    )
+        html
+    ))
 }
 
 // Replay stored updates, or send a complete current snapshot.
@@ -186,6 +303,7 @@ async fn replay_to(
     live: &Live,
     cursor: &mut u64,
     pending_reset: &mut bool,
+    focus: Option<u32>,
 ) -> bool {
     let (messages, reset) = live.replay_batch(*cursor).await;
 
@@ -201,7 +319,9 @@ async fn replay_to(
     }
 
     for update in messages {
-        let html = frame(&update, reset || *pending_reset);
+        let Some(html) = frame(&update, reset || *pending_reset, focus) else {
+            continue;
+        };
 
         if socket.send(Message::Text(html.into())).await.is_err() {
             return false;
@@ -214,105 +334,192 @@ async fn replay_to(
     true
 }
 
-pub async fn browser_ws(ws: WebSocketUpgrade, State(live): State<Live>) -> Response {
-    ws.on_upgrade(move |socket| serve_browser(socket, live))
+/// Send the newest update again, rendered for a newly chosen car. Marked
+/// as a reset, so the page takes it though it has seen that sequence.
+async fn rerender_latest(socket: &mut WebSocket, live: &Live, focus: Option<u32>) -> bool {
+    let latest = live.history.lock().await.latest().cloned();
+    match latest.and_then(|update| frame(&update, true, focus)) {
+        Some(html) => socket.send(Message::Text(html.into())).await.is_ok(),
+        None => true,
+    }
 }
 
 async fn serve_browser(mut socket: WebSocket, live: Live) {
+    let viewer = live
+        .next_viewer
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Subscribe first so updates made during the handshake are queued.
     let mut updates = live.updates.subscribe();
 
-    // New clients send their last sequence number.
+    // New clients send their last sequence number and car.
     // Older clients may not send one, so start from zero
     // after a short timeout rather than waiting forever.
-    let mut cursor = match tokio::time::timeout(RESUME_TIMEOUT, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => parse_resume(&text).unwrap_or(0),
+    let (mut cursor, mut focus) = match tokio::time::timeout(RESUME_TIMEOUT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => match parse_browser(&text) {
+            Some(FromBrowser::Resume { last_seq, focus }) => (last_seq, focus),
+            Some(FromBrowser::Focus(focus)) => (0, focus),
+            None => (0, None),
+        },
 
-        Err(_) => 0,
+        Err(_) => (0, None),
 
         _ => return,
     };
+    live.set_viewer(viewer, focus);
 
     let mut pending_reset = false;
 
     // Catch up before processing live broadcasts.
-    if !replay_to(&mut socket, &live, &mut cursor, &mut pending_reset).await {
-        return;
-    }
-
-    loop {
-        tokio::select! {
-            received = updates.recv() => {
-                match received {
-                    Ok(update) if update.seq <= cursor => {
-                        // Already delivered during replay.
-                    }
-
-                    Ok(update) if update.seq == cursor + 1 => {
-                        // If the frontend restarted, the first
-                        // new message must reset the browser's
-                        // remembered sequence number.
-                        let html = frame(&update, pending_reset);
-
-                        if socket
-                            .send(Message::Text(html.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
+    if replay_to(&mut socket, &live, &mut cursor, &mut pending_reset, focus).await {
+        loop {
+            tokio::select! {
+                received = updates.recv() => {
+                    match received {
+                        Ok(update) if update.seq <= cursor => {
+                            // Already delivered during replay.
                         }
 
-                        cursor = update.seq;
-                        pending_reset = false;
-                    }
+                        Ok(update) if update.seq == cursor + 1 => {
+                            // If the frontend restarted, the first
+                            // new message must reset the browser's
+                            // remembered sequence number.
+                            if let Some(html) = frame(&update, pending_reset, focus)
+                                && socket.send(Message::Text(html.into())).await.is_err()
+                            {
+                                break;
+                            }
 
-                    Ok(_) | Err(RecvError::Lagged(_)) => {
-                        // A sequence gap occurred. Recover from history.
-                        if !replay_to(
-                            &mut socket,
-                            &live,
-                            &mut cursor,
-                            &mut pending_reset,
-                        )
-                        .await
-                        {
-                            break;
-                        }
-                    }
-
-                    Err(RecvError::Closed) => break,
-                }
-            }
-
-            incoming = socket.recv() => {
-                match incoming {
-                    Some(Ok(Message::Close(_)))
-                    | Some(Err(_))
-                    | None => break,
-
-                    Some(Ok(Message::Text(text))) => {
-                        if let Some(last_seq) = parse_resume(&text) {
-                            cursor = last_seq;
+                            cursor = update.seq;
                             pending_reset = false;
+                        }
 
-                            if !replay_to(
-                                &mut socket,
-                                &live,
-                                &mut cursor,
-                                &mut pending_reset,
-                            )
-                            .await
+                        Ok(_) | Err(RecvError::Lagged(_)) => {
+                            // A sequence gap occurred. Recover from history.
+                            if !replay_to(&mut socket, &live, &mut cursor, &mut pending_reset, focus)
+                                .await
                             {
                                 break;
                             }
                         }
-                    }
 
-                    Some(Ok(_)) => {}
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+
+                incoming = socket.recv() => {
+                    match incoming {
+                        Some(Ok(Message::Close(_)))
+                        | Some(Err(_))
+                        | None => break,
+
+                        Some(Ok(Message::Text(text))) => match parse_browser(&text) {
+                            Some(FromBrowser::Resume { last_seq, focus: chosen }) => {
+                                cursor = last_seq;
+                                pending_reset = false;
+                                if chosen != focus {
+                                    focus = chosen;
+                                    live.set_viewer(viewer, focus);
+                                }
+                                if !replay_to(&mut socket, &live, &mut cursor, &mut pending_reset, focus)
+                                    .await
+                                {
+                                    break;
+                                }
+                            }
+                            Some(FromBrowser::Focus(chosen)) => {
+                                focus = chosen;
+                                live.set_viewer(viewer, focus);
+                                if !rerender_latest(&mut socket, &live, focus).await {
+                                    break;
+                                }
+                            }
+                            None => {}
+                        },
+
+                        Some(Ok(_)) => {}
+                    }
                 }
             }
         }
     }
+    live.set_viewer(viewer, None);
+}
+
+/// One viewer's historic replay (settings → historic): its own connection
+/// to the backend's replay socket at `url`, rendered the same way as live,
+/// for the viewer's chosen car. No shared history or resume: the replay
+/// belongs to this page alone, and a reload simply starts reading it again
+/// from the newest record.
+pub async fn serve_replay(mut socket: WebSocket, url: String) {
+    let upstream = match connect_async(url.as_str()).await {
+        Ok((stream, _)) => Some(stream),
+        Err(error) => {
+            eprintln!("Replay socket {url} unavailable: {error}");
+            None
+        }
+    };
+    let Some(mut upstream) = upstream else {
+        let _ = socket.send(Message::Text(replay_ended_note().into())).await;
+        return;
+    };
+    let mut focus: Option<u32> = None;
+    let mut latest: Option<String> = None;
+    loop {
+        tokio::select! {
+            message = upstream.next() => match message {
+                Some(Ok(BackendMessage::Text(text))) => {
+                    if crate::track_builder::register(text.as_str()) {
+                        continue;
+                    }
+                    if let Some((html, _)) = render_for(text.as_str(), focus)
+                        && socket.send(Message::Text(html.into())).await.is_err()
+                    {
+                        break;
+                    }
+                    latest = Some(text.to_string());
+                }
+                Some(Ok(BackendMessage::Close(_))) | Some(Err(_)) | None => {
+                    let _ = socket.send(Message::Text(replay_ended_note().into())).await;
+                    break;
+                }
+                Some(Ok(_)) => {}
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(Message::Text(text))) => {
+                    let chosen = match parse_browser(&text) {
+                        Some(FromBrowser::Focus(f)) | Some(FromBrowser::Resume { focus: f, .. }) => f,
+                        None => continue,
+                    };
+                    focus = chosen;
+                    let cars: Vec<u32> = focus.into_iter().collect();
+                    let _ = upstream.send(BackendMessage::Text(watch_message(&cars).into())).await;
+                    if let Some(html) = latest.as_deref().and_then(|j| render_for(j, focus)).map(|(h, _)| h)
+                        && socket.send(Message::Text(html.into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+/// Replaces the predictions panel when a replay is gone (it ended and
+/// nobody was watching, or the backend restarted).
+fn replay_ended_note() -> String {
+    crate::templates::predictions::place_predictions(
+        &[],
+        &[],
+        Some("This replay has ended. Choose Live, or load the file again, in Settings (⚙)."),
+    )
+    .into_string()
+    .replacen("<section", "<section hx-swap-oob=\"true\"", 1)
+}
+
+pub async fn browser_ws(ws: WebSocketUpgrade, State(live): State<Live>) -> Response {
+    ws.on_upgrade(move |socket| serve_browser(socket, live))
 }
 
 // --- PredictionRecord -> DashboardView ---------------------------------------
@@ -328,6 +535,13 @@ struct Record {
     lap: u32,
 
     total_laps: Option<u32>,
+    /// "Now" on the race's own clock (epoch ms): with each car's
+    /// `lap_started_ms`, how far round its lap it is.
+    #[serde(default)]
+    clock_ms: Option<i64>,
+    /// "São Paulo Grand Prix": picks the track map (`track::for_event`),
+    /// or names the one `track_builder` learns for it.
+    event_name: Option<String>,
     session_type: Option<String>,
     /// `green`, `safety_car`, ... (the backend's `FlagState`).
     track_status: Option<String>,
@@ -342,14 +556,83 @@ struct Record {
     /// On a `board` record: why there are no predictions.
     paused: Option<String>,
 
+    /// On a `board` record during a red flag: the predictions are the last
+    /// ones from before it.
+    frozen: Option<String>,
+
     /// What each candidate strategy is worth for our car. Absent on a
     /// board record and on older backends.
     #[serde(default)]
     strategy: Vec<StrategyRow>,
+
+    /// The tyre numbers the run used, fitted to the race. Absent with the
+    /// backend's TYRE_FIT off, and on older backends.
+    tyre_fit: Option<TyreFitRecord>,
+
+    /// Strategy comparisons for every car someone is watching, keyed by
+    /// car number (as text: JSON object keys).
+    #[serde(default)]
+    strategies: std::collections::BTreeMap<String, Vec<StrategyRow>>,
+    #[serde(default)]
+    weather: Option<WeatherRow>,
+    /// Flags race control is showing individual cars now.
+    #[serde(default)]
+    driver_flags: Vec<DriverFlagRow>,
+    #[serde(default)]
+    chequered: bool,
+    /// A race before lights out: no gaps between cars yet.
+    #[serde(default)]
+    before_start: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct WeatherRow {
+    air_temp_c: Option<f64>,
+    track_temp_c: Option<f64>,
+    humidity_pct: Option<f64>,
+    pressure_hpa: Option<f64>,
+    rainfall: Option<bool>,
+    wind_speed_ms: Option<f64>,
+    wind_direction_deg: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DriverFlagRow {
+    /// `blue`, `black_and_white`, `black`, `black_and_orange`.
+    flag: String,
+    driver_number: Option<u32>,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TyreFitRecord {
+    compounds: Vec<CompoundFitRow>,
+    #[serde(default)]
+    driver_wear_s_per_lap: std::collections::BTreeMap<String, f64>,
+    fuel_s_per_lap: f64,
+    dirty_air_penalty_s: f64,
+    overtake_margin_s: f64,
+    clean_laps: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompoundFitRow {
+    /// "Soft", "Medium", "Hard" (the backend's `Compound`).
+    compound: String,
+    params: CompoundParamsRow,
+    laps: usize,
+    wear_sd_s: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompoundParamsRow {
+    pace_offset_s: f64,
+    degradation_s_per_lap: f64,
+    life_laps: u32,
 }
 
 /// One row of the backend's strategy comparison, sorted best first.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct StrategyRow {
     label: String,
     expected_position: f64,
@@ -432,6 +715,9 @@ struct BoardRow {
     position: Option<u32>,
     #[serde(default)]
     lap_number: Option<u32>,
+    /// When it last crossed the line (epoch ms, the race's clock).
+    #[serde(default)]
+    lap_started_ms: Option<i64>,
     gap_to_leader_ms: Option<i64>,
     #[serde(default)]
     interval_ms: Option<i64>,
@@ -465,7 +751,7 @@ struct BoardRow {
     trail: Vec<[f64; 3]>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Outcome {
     driver_number: u32,
     /// Average finishing place over the runs: the finishing order's key.
@@ -493,8 +779,20 @@ struct Neighbour {
 /// A backend message as dashboard HTML; `None` for anything that isn't a
 /// prediction or a board (the backend's `hello`) or doesn't parse. A board
 /// is the live race with no simulation (e.g. under a safety car).
+#[cfg(test)]
 pub fn render(json: &str) -> Option<String> {
-    let record: Record = match serde_json::from_str(json) {
+    render_with_track(json).map(|(html, _)| html)
+}
+
+/// `render`, plus the circuit outline the update is for.
+fn render_with_track(json: &str) -> Option<(String, Option<&'static TrackOutline>)> {
+    render_for(json, None)
+}
+
+/// A backend record as dashboard HTML for a viewer watching `focus`
+/// (`None`: the backend's own focus car, if any).
+fn render_for(json: &str, focus: Option<u32>) -> Option<(String, Option<&'static TrackOutline>)> {
+    let mut record: Record = match serde_json::from_str(json) {
         Ok(record) => record,
 
         Err(error) => {
@@ -507,14 +805,34 @@ pub fn render(json: &str) -> Option<String> {
         return None;
     }
 
-    Some(dashboard_update(&to_view(&record)).into_string())
+    // Learn the circuit from the cars when there's no committed outline,
+    // before drawing, so the update that completes the lap has the map.
+    if let Some(event) = record.event_name.as_deref() {
+        crate::track_builder::observe(
+            event,
+            record
+                .board
+                .iter()
+                .map(|r| crate::track_builder::CarSample {
+                    number: r.driver_number,
+                    lap: r.lap_number,
+                    racing: !r.retired && !r.in_pit && r.on_track != Some(false),
+                    trail: &r.trail,
+                }),
+        );
+    }
+
+    refocus(&mut record, focus);
+    let view = to_view(&record);
+    Some((dashboard_update(&view).into_string(), view.track))
 }
 
 /// The page before any prediction arrives: empty live panels, so nothing
 /// made up is ever shown as live.
-pub fn waiting_view(ws_url: &str) -> DashboardView {
+pub fn waiting_view(ws_url: &str, track: Option<&'static TrackOutline>) -> DashboardView {
     let mut view = blank_view();
     view.ws_url = Some(ws_url.to_owned());
+    view.track = track;
 
     view
 }
@@ -523,9 +841,12 @@ pub fn waiting_view(ws_url: &str) -> DashboardView {
 /// name, the circuit and the snapshot buttons remain.
 fn blank_view() -> DashboardView {
     DashboardView {
+        track: None,
         lap: 0,
         total_laps: 0,
         tyres: None,
+        tyre_wear: None,
+        tyre_fit_detail: String::new(),
         session: "Waiting for data".into(),
         gap_ahead: None,
         gap_behind: None,
@@ -542,11 +863,163 @@ fn blank_view() -> DashboardView {
     }
 }
 
+/// Point the record at the viewer's car: its neighbours and odds from the
+/// board and predictions (as the backend's `focus_view` does), and its own
+/// strategy comparison. A car not in this session leaves no focus at all,
+/// rather than someone else's. Before lights out, no gaps.
+fn refocus(record: &mut Record, driver: Option<u32>) {
+    if let Some(n) = driver {
+        record.focus = record
+            .board
+            .iter()
+            .position(|r| r.driver_number == n)
+            .map(|at| {
+                let ours = &record.board[at];
+                let neighbour = |other: &BoardRow| Neighbour {
+                    driver_number: other.driver_number,
+                    gap_ms: ours
+                        .gap_to_leader_ms
+                        .zip(other.gap_to_leader_ms)
+                        .map(|(a, b)| (a - b).abs()),
+                };
+                let running = |r: &&BoardRow| r.position.is_some();
+                Focus {
+                    driver_number: n,
+                    ahead: at
+                        .checked_sub(1)
+                        .and_then(|i| record.board.get(i))
+                        .filter(running)
+                        .map(neighbour),
+                    behind: record.board.get(at + 1).filter(running).map(neighbour),
+                    outcome: record
+                        .predictions
+                        .iter()
+                        .find(|p| p.driver_number == n)
+                        .cloned(),
+                }
+            });
+        record.strategy = record
+            .strategies
+            .get(&n.to_string())
+            .cloned()
+            .unwrap_or_default();
+    }
+    if record.before_start
+        && let Some(focus) = &mut record.focus
+    {
+        for side in [&mut focus.ahead, &mut focus.behind].into_iter().flatten() {
+            side.gap_ms = None;
+        }
+    }
+}
+
+/// Every car in running order, for the driver menu.
+fn roster(record: &Record) -> Vec<RosterEntry> {
+    record
+        .board
+        .iter()
+        .map(|r| RosterEntry {
+            number: r.driver_number,
+            code: r
+                .code
+                .clone()
+                .unwrap_or_else(|| r.driver_number.to_string()),
+        })
+        .collect()
+}
+
+/// "WSW" for 247°.
+fn compass(degrees: u32) -> &'static str {
+    const POINTS: [&str; 16] = [
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
+        "NW", "NNW",
+    ];
+    POINTS[((f64::from(degrees % 360) / 22.5).round() as usize) % 16]
+}
+
+fn weather_view(record: &Record) -> Option<WeatherView> {
+    let w = record.weather.as_ref()?;
+    Some(WeatherView {
+        air: w.air_temp_c.map(|t| format!("{t:.1}°C")),
+        track: w.track_temp_c.map(|t| format!("{t:.1}°C")),
+        humidity: w.humidity_pct.map(|h| format!("{h:.0}%")),
+        pressure: w.pressure_hpa.map(|p| format!("{p:.0} hPa")),
+        wind: w.wind_speed_ms.map(|v| match w.wind_direction_deg {
+            Some(d) => format!("{v:.1} m/s {}", compass(d)),
+            None => format!("{v:.1} m/s"),
+        }),
+        rain: w
+            .rainfall
+            .map(|r| if r { "Rain" } else { "Dry" }.to_owned()),
+    })
+}
+
+/// The flag the viewer's car is seeing, most serious first: a red flag,
+/// a black flag for it, the safety car, the VSC, its black-and-orange,
+/// black-and-white or blue flag, a yellow on track, the chequered flag.
+/// `None` is green. Sector yellows aren't per car (race control names a
+/// marshal sector, not a car), so a yellow is the whole track's.
+fn flag_view(record: &Record) -> Option<FlagView> {
+    let ours = record.focus.as_ref().map(|f| f.driver_number);
+    let car_flag = |kind: &str| {
+        record
+            .driver_flags
+            .iter()
+            .find(|f| f.flag == kind && f.driver_number.is_some() && f.driver_number == ours)
+    };
+    let view = |class: &'static str, label: &str| {
+        Some(FlagView {
+            class,
+            label: label.to_owned(),
+        })
+    };
+    let track = record.track_status.as_deref();
+    if track == Some("red") {
+        return view("red", "Red flag");
+    }
+    if let Some(f) = car_flag("black") {
+        return view("black", &f.message);
+    }
+    match track {
+        Some("safety_car") => return view("safety-car", "Safety car"),
+        Some("vsc") => return view("vsc", "Virtual safety car"),
+        Some("vsc_ending") => return view("vsc", "VSC ending"),
+        _ => {}
+    }
+    for (kind, class) in [
+        ("black_and_orange", "black-orange"),
+        ("black_and_white", "black-white"),
+        ("blue", "blue"),
+    ] {
+        if let Some(f) = car_flag(kind) {
+            return view(class, &f.message);
+        }
+    }
+    if track == Some("yellow") {
+        return view("yellow", "Yellow flag");
+    }
+    if record.chequered {
+        return view("chequered", "Chequered flag");
+    }
+    None
+}
+
 fn to_view(record: &Record) -> DashboardView {
     let mut view = blank_view();
-    view.lap = record.lap;
+    // The backend counts laps the leader has completed (0 all through lap
+    // 1); F1's TV graphic shows the lap being run. Show the TV number,
+    // capped so the finish reads 71 / 71, not 72 / 71. Sessions without a
+    // lap count (practice, qualifying) keep the completed count.
+    view.lap = match record.total_laps {
+        Some(total) => (record.lap + 1).min(total),
+        None => record.lap,
+    };
     view.total_laps = record.total_laps.unwrap_or(record.lap);
     view.session = session(record);
+    view.roster = roster(record);
+    view.focus = record.focus.as_ref().map(|f| f.driver_number);
+    view.weather = weather_view(record);
+    view.flag = flag_view(record);
     view.tyres = record
         .focus
         .as_ref()
@@ -557,16 +1030,46 @@ fn to_view(record: &Record) -> DashboardView {
                 .find(|r| r.driver_number == f.driver_number)
         })
         .and_then(tyres);
+    view.tyre_wear = tyre_wear(record);
+    view.tyre_fit_detail = tyre_fit_detail(record);
     view.predictions = place_predictions(record);
     view.field = field_predictions(record);
-    view.predictions_note = record.paused.clone();
-    view.cars_on_track = cars_on_track(record, view.track);
+    view.predictions_note = record.paused.clone().or_else(|| record.frozen.clone());
+    view.track = record.event_name.as_deref().and_then(track::for_event);
+    view.cars_on_track = view
+        .track
+        .map_or_else(Vec::new, |track| cars_on_track(record, track));
     view.tower = tower(record);
     view.sectors = sector_times(record);
 
     let (offensive, defensive) = recommendations(record);
     view.offensive = offensive;
     view.defensive = defensive;
+    // Our car, but no comparison for it: say why, not "not live".
+    if record.strategy.is_empty()
+        && let Some(focus) = &record.focus
+    {
+        let row = record
+            .board
+            .iter()
+            .find(|r| r.driver_number == focus.driver_number);
+        let who = label_of(record, focus.driver_number);
+        let text = if row.is_some_and(|r| r.retired || r.position.is_none()) {
+            format!("{who} is out of the race: no strategy to compare.")
+        } else if record.before_start {
+            "Strategy recommendations start after lights out.".to_owned()
+        } else {
+            format!("Comparing strategies for {who}; they arrive with the next simulation.")
+        };
+        view.offensive = Recommendation {
+            text: text.clone(),
+            confidence_pct: None,
+        };
+        view.defensive = Recommendation {
+            text,
+            confidence_pct: None,
+        };
+    }
 
     let position_of = |n: u32| {
         record
@@ -606,15 +1109,7 @@ fn session(record: &Record) -> String {
         Some(other) => other,
         None => "Session",
     };
-    let flag = match record.track_status.as_deref() {
-        Some("yellow") => "Yellow flag",
-        Some("safety_car") => "Safety car",
-        Some("vsc") => "Virtual safety car",
-        Some("vsc_ending") => "VSC ending",
-        Some("red") => "Red flag",
-        _ => return name.to_owned(),
-    };
-    format!("{name} · {flag}")
+    name.to_owned()
 }
 
 /// Who our car is racing, from the focus: coloured the same everywhere.
@@ -676,6 +1171,10 @@ fn tower(record: &Record) -> Vec<TowerRow> {
                 },
                 compound: r.compound.clone(),
                 tyre_laps: r.tyre_age_laps,
+                tyre_note: is_ours(record, r.driver_number)
+                    .then(|| tyre_wear(record))
+                    .flatten()
+                    .map(|wear| format!("{wear}\n\n{}", tyre_fit_detail(record))),
                 role: role_of(record, r.driver_number),
                 status: if r.retired {
                     Some("OUT")
@@ -773,6 +1272,61 @@ fn tyres(row: &BoardRow) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// Our compound's fitted wear (ours on top of it, if the fit has one) and
+/// the clean laps on that compound behind it.
+fn tyre_wear(record: &Record) -> Option<String> {
+    let fit = record.tyre_fit.as_ref()?;
+    let ours = record.focus.as_ref()?.driver_number;
+    let row = record.board.iter().find(|r| r.driver_number == ours)?;
+    let compound = row.compound.as_deref()?;
+    let c = fit
+        .compounds
+        .iter()
+        .find(|c| c.compound.eq_ignore_ascii_case(compound))?;
+    let own = fit
+        .driver_wear_s_per_lap
+        .get(&ours.to_string())
+        .copied()
+        .unwrap_or(0.0);
+    let wear = (c.params.degradation_s_per_lap + own).max(0.0);
+    Some(if c.laps == 0 {
+        format!("wear {wear:.3} s/lap · no laps yet (default)")
+    } else {
+        format!(
+            "wear {wear:.3} s/lap · {} lap{}",
+            c.laps,
+            if c.laps == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// One line per dry compound, then the race-wide numbers.
+fn tyre_fit_detail(record: &Record) -> String {
+    let Some(fit) = &record.tyre_fit else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = fit
+        .compounds
+        .iter()
+        .map(|c| {
+            format!(
+                "{}: wear {:.3} ± {:.3} s/lap, {:+.2} s vs soft, life {} laps ({} laps)",
+                c.compound,
+                c.params.degradation_s_per_lap,
+                c.wear_sd_s,
+                c.params.pace_offset_s,
+                c.params.life_laps,
+                c.laps
+            )
+        })
+        .collect();
+    lines.push(format!(
+        "Fuel {:.3} s/lap · dirty air {:.2} s · overtake margin {:.2} s · {} clean laps",
+        fit.fuel_s_per_lap, fit.dirty_air_penalty_s, fit.overtake_margin_s, fit.clean_laps
+    ));
+    lines.join("\n")
+}
+
 fn label_of(record: &Record, n: u32) -> String {
     record
         .board
@@ -838,25 +1392,31 @@ fn field_predictions(record: &Record) -> Vec<PlacePrediction> {
 }
 
 /// Dots on the track map. A car with a live position (`car_positions`) is
-/// drawn exactly there. One without (no position feed, e.g. an older
-/// recording) is placed by its gap to the leader as a fraction of a lap
-/// behind him, with the leader at the start/finish line: spacing is real,
-/// where the pack is on the circuit is not. Cars out of the race (retired,
+/// drawn exactly there. One without (no position feed, e.g. a recording
+/// made from timing only) is placed by how far round its lap it is: the
+/// race clock's time since it last crossed the line, over its last lap
+/// time. It stops just short of the line until timing says it crossed, so
+/// a slow lap waits instead of running on into the next one. A car whose
+/// last crossing we didn't see (we joined mid-lap) is placed in a race by
+/// its gap behind the leader, a fraction of a lap behind him: spacing is
+/// real, and the field moves with the leader once his crossing is known.
+/// That fallback is races only: in practice and qualifying the gap is to
+/// the fastest lap, not a place on track. Cars out of the race (retired,
 /// stopped, F1 says off track, or no position at all) are left off, as are
-/// lapped cars with no live position (no gap to place them by).
+/// cars in the pit lane or garage (F1 still says "on track" there, so
+/// they'd pile up at the pit building; the tower shows them as PIT) and
+/// lapped cars with no live position.
 fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
-    let leader_lap_s = record
-        .board
-        .iter()
-        .find(|r| r.position == Some(1))
-        .and_then(|r| r.last_lap_time_ms)
-        .filter(|&ms| ms > 0)
-        .map_or(DEFAULT_LAP_S, |ms| ms as f64 / 1000.0);
+    let leader = record.board.iter().find(|r| r.position == Some(1));
+    let leader_lap_s = typical_lap_s(record, track);
+    let leader_progress = leader
+        .and_then(|r| lap_progress(record, r, leader_lap_s))
+        .unwrap_or(0.0);
 
     record
         .board
         .iter()
-        .filter(|r| r.position.is_some() && !r.retired && r.on_track != Some(false))
+        .filter(|r| r.position.is_some() && !r.retired && !r.in_pit && r.on_track != Some(false))
         .filter_map(|r| {
             let label = r
                 .code
@@ -884,8 +1444,22 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
                 });
             }
 
+            if let (Some(now), Some(progress)) =
+                (record.clock_ms, lap_progress(record, r, leader_lap_s))
+            {
+                // A made-up trail along the track, on the race clock, so
+                // the page plays these cars back just as it plays live
+                // positions: smoothly, a moment behind, following the
+                // corners rather than cutting across them.
+                let mut car = TrackCar::at_progress(track, r.driver_number, &label, progress, role);
+                car.trail = synthetic_trail(r, now, leader_lap_s, track);
+                return Some(car);
+            }
+            if record.session_type.as_deref() != Some("R") {
+                return None;
+            }
             let gap_s = r.gap_to_leader_ms? as f64 / 1000.0;
-            let progress = (-gap_s / leader_lap_s).rem_euclid(1.0);
+            let progress = (leader_progress - gap_s / leader_lap_s).rem_euclid(1.0);
             Some(TrackCar::at_progress(
                 track,
                 r.driver_number,
@@ -895,6 +1469,93 @@ fn cars_on_track(record: &Record, track: &TrackOutline) -> Vec<TrackCar> {
             ))
         })
         .collect()
+}
+
+/// A lap time for a car with none of its own: the leader's last lap, else
+/// the fastest lap anyone has done, else the outline's reference lap at
+/// race pace, else the lap's length at an assumed speed. (A fixed guess
+/// was too quick for long laps: on Singapore's 98 s lap 1 every car ran
+/// out of lap and stacked up at the line.)
+fn typical_lap_s(record: &Record, track: &TrackOutline) -> f64 {
+    let positive = |ms: i64| (ms > 0).then_some(ms as f64 / 1000.0);
+    record
+        .board
+        .iter()
+        .find(|r| r.position == Some(1))
+        .and_then(|r| r.last_lap_time_ms)
+        .and_then(positive)
+        .or_else(|| {
+            record
+                .board
+                .iter()
+                .filter_map(|r| r.best_lap_ms.and_then(positive))
+                .min_by(f64::total_cmp)
+        })
+        .or_else(|| track.reference_lap_s.map(|s| s * RACE_PACE_FACTOR))
+        .unwrap_or_else(|| track.lap_length() / ASSUMED_SPEED_DM_S)
+}
+
+/// Where an overdue car (past its expected lap time, not yet over the
+/// line) slows down to: it eases from here towards the line instead of
+/// stopping, so overdue cars keep their order instead of stacking.
+const EASE_FROM: f64 = 0.95;
+
+/// How far round its lap (0–1) a car is, from the race clock and when it
+/// last crossed the line; `None` when either is unknown. Its last lap time
+/// paces it, else its best, else `typical_lap_s`. Never reaches 1: the
+/// line is crossed when timing says so.
+fn lap_progress(record: &Record, row: &BoardRow, typical_lap_s: f64) -> Option<f64> {
+    lap_progress_at(row, record.clock_ms?, typical_lap_s)
+}
+
+/// Spacing and length of a timing-placed car's made-up trail: the same as
+/// the backend keeps for live positions (`TRAIL_MS`).
+const SYNTHETIC_STEP_MS: i64 = 250;
+const SYNTHETIC_SPAN_MS: i64 = 4_000;
+
+/// Where a timing-placed car was every `SYNTHETIC_STEP_MS` over the last
+/// `SYNTHETIC_SPAN_MS` of race time, oldest first, as `[epoch ms, x, y]`
+/// on the outline's axes. Only since it crossed the line: before that it
+/// was on its previous lap, which an earlier update's trail already gave.
+/// Steps are on whole multiples of the step, so consecutive updates give
+/// the same sample times and the page doesn't see a car jitter.
+fn synthetic_trail(
+    row: &BoardRow,
+    now_ms: i64,
+    typical_lap_s: f64,
+    track: &TrackOutline,
+) -> Vec<[f64; 3]> {
+    let Some(started) = row.lap_started_ms else {
+        return Vec::new();
+    };
+    let newest = now_ms - now_ms.rem_euclid(SYNTHETIC_STEP_MS);
+    (0..=SYNTHETIC_SPAN_MS / SYNTHETIC_STEP_MS)
+        .rev()
+        .map(|k| newest - k * SYNTHETIC_STEP_MS)
+        .filter(|&at| at >= started)
+        .filter_map(|at| {
+            let [x, y] = track.point_at(lap_progress_at(row, at, typical_lap_s)?);
+            Some([at as f64, x, y])
+        })
+        .collect()
+}
+
+/// `lap_progress` at a given moment on the race clock.
+fn lap_progress_at(row: &BoardRow, now_ms: i64, typical_lap_s: f64) -> Option<f64> {
+    let elapsed_s = (now_ms - row.lap_started_ms?) as f64 / 1000.0;
+    let lap_s = row
+        .last_lap_time_ms
+        .or(row.best_lap_ms)
+        .filter(|&ms| ms > 0)
+        .map_or(typical_lap_s, |ms| ms as f64 / 1000.0);
+    let fraction = (elapsed_s / lap_s).max(0.0);
+    Some(if fraction <= EASE_FROM {
+        fraction
+    } else {
+        // Same position and speed at EASE_FROM, then ever slower.
+        let left = 1.0 - EASE_FROM;
+        1.0 - left * (-(fraction - EASE_FROM) / left).exp()
+    })
 }
 
 #[cfg(test)]
@@ -915,10 +1576,10 @@ mod tests {
         assert_eq!(updates.len(), 2);
 
         assert_eq!(updates[0].seq, 1);
-        assert_eq!(updates[0].html, "First");
+        assert_eq!(updates[0].body, "First");
 
         assert_eq!(updates[1].seq, 2);
-        assert_eq!(updates[1].html, "Second");
+        assert_eq!(updates[1].body, "Second");
     }
 
     // Sprint 6: Recover messages missed during a disconnect.
@@ -967,7 +1628,7 @@ mod tests {
         assert!(reset);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].seq, 105);
-        assert_eq!(updates[0].html, "Update 105");
+        assert_eq!(updates[0].body, "Update 105");
     }
 
     // Sprint 6: Handle a client cursor from before a server restart.
@@ -1016,7 +1677,7 @@ mod tests {
         // Now the backend produces its first update.
         let mut subscriber = live.updates.subscribe();
 
-        live.publish("First after restart".into()).await;
+        live.publish(record(false)).await;
 
         let update = subscriber.recv().await.unwrap();
 
@@ -1025,9 +1686,10 @@ mod tests {
 
         // The reset flag tells the browser to accept
         // the new sequence even though it previously saw 50.
-        assert_eq!(
-            frame(&update, pending_reset),
-            "<!-- sprint6 seq=1 reset=1 -->\nFirst after restart"
+        assert!(
+            frame(&update, pending_reset, None)
+                .unwrap()
+                .starts_with("<!-- sprint6 seq=1 reset=1 -->\n")
         );
 
         cursor = update.seq;
@@ -1042,18 +1704,139 @@ mod tests {
     fn frames_include_sequence_metadata() {
         let update = Update {
             seq: 7,
-            html: "<div>Dashboard</div>".into(),
+            body: record(false),
         };
 
-        assert_eq!(
-            frame(&update, false),
-            "<!-- sprint6 seq=7 reset=0 -->\n<div>Dashboard</div>"
+        let plain = frame(&update, false, None).unwrap();
+        assert!(plain.starts_with("<!-- sprint6 seq=7 reset=0 -->\n"));
+        assert!(plain.contains("id=\"predictions\""));
+        assert!(
+            frame(&update, true, None)
+                .unwrap()
+                .starts_with("<!-- sprint6 seq=7 reset=1 -->\n")
         );
+        // Not a dashboard record: nothing to send.
+        let hello = Update {
+            seq: 8,
+            body: r#"{"type":"hello","v":1}"#.into(),
+        };
+        assert_eq!(frame(&hello, false, None), None);
+    }
 
+    #[test]
+    fn browsers_say_their_car_on_resume_or_when_they_change_it() {
         assert_eq!(
-            frame(&update, true),
-            "<!-- sprint6 seq=7 reset=1 -->\n<div>Dashboard</div>"
+            parse_browser(r#"{"type":"resume","last_seq":3,"focus":81}"#),
+            Some(FromBrowser::Resume {
+                last_seq: 3,
+                focus: Some(81)
+            })
         );
+        assert_eq!(
+            parse_browser(r#"{"type":"resume","last_seq":3}"#),
+            Some(FromBrowser::Resume {
+                last_seq: 3,
+                focus: None
+            })
+        );
+        assert_eq!(
+            parse_browser(r#"{"type":"focus","driver":12}"#),
+            Some(FromBrowser::Focus(Some(12)))
+        );
+        assert_eq!(
+            parse_browser(r#"{"type":"focus","driver":null}"#),
+            Some(FromBrowser::Focus(None))
+        );
+        assert_eq!(parse_browser("junk"), None);
+    }
+
+    #[test]
+    fn each_viewer_gets_the_page_for_their_own_car() {
+        // Backend focus is car 4; this viewer chose 12.
+        let (html, _) = render_for(&record(true), Some(12)).unwrap();
+        let view = {
+            let mut r: Record = serde_json::from_str(&record(true)).unwrap();
+            refocus(&mut r, Some(12));
+            to_view(&r)
+        };
+        assert_eq!(view.focus, Some(12));
+        // 12 is P2: NOR (4) ahead of it, 1.824 s.
+        assert_eq!(view.gap_ahead.as_ref().map(|g| g.position), Some(1));
+        assert!(html.contains("data-focus=\"12\""));
+        // No choice: the backend's car.
+        let (default, _) = render_for(&record(true), None).unwrap();
+        assert!(default.contains("data-focus=\"4\""));
+        // A car not in the session: no focus, not someone else's.
+        let (absent, _) = render_for(&record(true), Some(99)).unwrap();
+        assert!(absent.contains("data-focus=\"\""));
+    }
+
+    #[test]
+    fn the_viewers_watched_cars_reach_the_backend() {
+        let live = Live::new();
+        let mut watched = live.watched.subscribe();
+        live.set_viewer(1, Some(81));
+        live.set_viewer(2, Some(4));
+        live.set_viewer(3, Some(81));
+        assert_eq!(*watched.borrow_and_update(), vec![4, 81]);
+        live.set_viewer(2, None);
+        assert_eq!(*watched.borrow_and_update(), vec![81]);
+    }
+
+    #[test]
+    fn the_bar_takes_the_colour_of_our_cars_flag() {
+        let flagged = |status: &str, extra: &str| {
+            let json = record_with_status(true, status);
+            let json = format!("{}{extra}}}", &json[..json.len() - 1]);
+            let r: Record = serde_json::from_str(&json).unwrap();
+            flag_view(&r).map(|f| f.class)
+        };
+        let blue_for = |n: u32| {
+            format!(
+                r#", "driver_flags": [{{"flag": "blue", "driver_number": {n},
+                    "message": "WAVED BLUE FLAG FOR CAR {n}"}}]"#
+            )
+        };
+        assert_eq!(flagged("green", ""), None);
+        assert_eq!(flagged("green", &blue_for(4)), Some("blue"), "our car (4)");
+        assert_eq!(flagged("green", &blue_for(12)), None, "someone else's blue");
+        assert_eq!(
+            flagged("yellow", &blue_for(4)),
+            Some("blue"),
+            "ours beats a yellow"
+        );
+        assert_eq!(flagged("safety_car", &blue_for(4)), Some("safety-car"));
+        assert_eq!(flagged("red", ""), Some("red"));
+        assert_eq!(
+            flagged("green", r#", "chequered": true"#),
+            Some("chequered")
+        );
+    }
+
+    #[test]
+    fn a_chosen_car_without_a_comparison_says_why() {
+        // Car 12 chosen; the backend compared strategies for car 4 only.
+        let (html, _) = render_for(&record(true), Some(12)).unwrap();
+        assert!(html.contains("Comparing strategies for ANT"));
+        assert!(!html.contains("not live yet"));
+    }
+
+    #[test]
+    fn weather_reads_like_the_broadcast() {
+        let json = record(true);
+        let json = format!(
+            "{}{}}}",
+            &json[..json.len() - 1],
+            r#", "weather": {"air_temp_c": 11.6, "track_temp_c": 13.1, "humidity_pct": 37.9,
+                "pressure_hpa": 945.0, "rainfall": false, "wind_speed_ms": 1.4,
+                "wind_direction_deg": 204}"#
+        );
+        let view = to_view(&serde_json::from_str(&json).unwrap());
+        let w = view.weather.unwrap();
+        assert_eq!(w.air.as_deref(), Some("11.6°C"));
+        assert_eq!(w.track.as_deref(), Some("13.1°C"));
+        assert_eq!(w.wind.as_deref(), Some("1.4 m/s SSW"));
+        assert_eq!(w.rain.as_deref(), Some("Dry"));
     }
 
     // Sprint 6: Check reconnect requests.
@@ -1084,6 +1867,7 @@ mod tests {
 
         format!(
             r#"{{"type": "prediction", "lap": 12, "total_laps": 71,
+                "event_name": "São Paulo Grand Prix",
                 "track_status": "{status}", "session_type": "R",
                 "sim_ms": 41.0,
                 "board": [
@@ -1126,21 +1910,23 @@ mod tests {
                       "outcome": null}}"#;
 
         let html = render(board).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
-        assert!(html.contains("3 / 71"));
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 11);
+        assert!(html.contains("4 / 71")); // 3 completed: on lap 4
         assert!(html.contains("Safety car"));
         assert!(html.contains("Paused under the safety car"));
         assert!(!html.contains("Waiting for simulation"));
         // Live board still drives the map and the focus car's panels.
         assert!(html.contains("NOR") && html.contains("ANT"));
-        assert!(html.contains("MEDIUM · 3 laps · 0 stops"));
+        // Tyres are in the tower now, not the header.
+        assert!(html.contains("tyre-badge medium"));
+        assert!(!html.contains("MEDIUM · 3 laps · 0 stops"));
     }
 
     #[test]
     fn prediction_renders_every_live_panel_with_real_numbers() {
         let html = render(&record(false)).unwrap();
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
-        assert!(html.contains("12 / 71"));
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 11);
+        assert!(html.contains("13 / 71")); // 12 completed: on lap 13
         assert!(html.contains("id=\"predictions\""));
         assert!(html.contains("id=\"car-feed\""));
 
@@ -1176,18 +1962,81 @@ mod tests {
 
         assert!(matches!(view.cars_on_track[1].role, CarRole::Behind));
 
-        assert_eq!((view.lap, view.total_laps), (12, 71));
+        // 12 laps completed: the leader is on lap 13.
+        assert_eq!((view.lap, view.total_laps), (13, 71));
         assert_eq!(view.tyres.as_deref(), Some("MEDIUM · 9 laps · 1 stop"));
         assert_eq!(view.session, "Race");
     }
 
     #[test]
-    fn session_shows_the_flag_when_the_field_is_neutralised() {
+    fn a_neutralised_field_shows_in_the_flag_not_the_session() {
         let view =
             to_view(&serde_json::from_str(&record_with_status(false, "safety_car")).unwrap());
-        assert_eq!(view.session, "Race · Safety car");
+        assert_eq!(view.session, "Race");
+        assert_eq!(view.flag.map(|f| f.label).as_deref(), Some("Safety car"));
         // No focus car: no tyres to show, rather than someone else's.
         assert_eq!(view.tyres, None);
+    }
+
+    #[test]
+    fn tyre_stat_shows_the_fitted_wear_and_its_laps() {
+        let fit = r#", "tyre_fit": {"compounds": [
+              {"compound": "Medium", "laps": 750, "wear_sd_s": 0.004,
+               "params": {"pace_offset_s": 0.23, "degradation_s_per_lap": 0.056, "life_laps": 30}},
+              {"compound": "Hard", "laps": 0, "wear_sd_s": 0.02,
+               "params": {"pace_offset_s": 0.8, "degradation_s_per_lap": 0.03, "life_laps": 40}}],
+            "driver_wear_s_per_lap": {"4": 0.004},
+            "fuel_s_per_lap": 0.032, "dirty_air_penalty_s": 0.24,
+            "overtake_margin_s": 0.15, "clean_laps": 954}}"#;
+        let json = record(true);
+        // Splice the fit in before the closing brace.
+        let json = format!("{}{fit}", &json[..json.len() - 1]);
+        let view = to_view(&serde_json::from_str(&json).unwrap());
+        // Car 4 is on mediums: compound wear plus its own.
+        assert_eq!(
+            view.tyre_wear.as_deref(),
+            Some("wear 0.060 s/lap · 750 laps")
+        );
+        assert!(view.tyre_fit_detail.contains("Hard: wear 0.030"));
+        assert!(view.tyre_fit_detail.contains("954 clean laps"));
+
+        // No fit (older backend, or TYRE_FIT off): nothing extra shown.
+        let view = to_view(&serde_json::from_str(&record(true)).unwrap());
+        assert_eq!(view.tyre_wear, None);
+        assert_eq!(view.tyre_fit_detail, "");
+    }
+
+    #[test]
+    fn frozen_predictions_stay_on_screen_with_a_note() {
+        let json = record(true).replacen(
+            r#""type": "prediction","#,
+            r#""type": "board", "frozen": "Red flag: frozen at lap 12 until the restart.","#,
+            1,
+        );
+        let html = render(&json).unwrap();
+        assert!(html.contains("frozen-note"));
+        assert!(html.contains("frozen at lap 12"));
+        assert!(html.contains("Predicted finishing order"));
+    }
+
+    #[test]
+    fn lap_counter_shows_the_lap_being_run() {
+        let lap = |completed: u32, total: &str| {
+            let json = format!(
+                r#"{{"type": "board", "lap": {completed}, "total_laps": {total},
+                "board": [], "predictions": []}}"#
+            );
+            let view = to_view(&serde_json::from_str(&json).unwrap());
+            (view.lap, view.total_laps)
+        };
+        // Lights out until the leader first crosses the line: lap 1, not 0.
+        assert_eq!(lap(0, "71"), (1, 71));
+        assert_eq!(lap(49, "71"), (50, 71));
+        // Last lap, and after the flag: never 72 / 71.
+        assert_eq!(lap(70, "71"), (71, 71));
+        assert_eq!(lap(71, "71"), (71, 71));
+        // No lap count (practice, qualifying): unchanged.
+        assert_eq!(lap(5, "null"), (5, 5));
     }
 
     #[test]
@@ -1220,9 +2069,129 @@ mod tests {
         assert_eq!(view.cars_on_track.len(), 2);
     }
 
+    /// A race with no position feed at `clock_ms`: NOR crossed the line at
+    /// 1 000 000 on 90 s laps; ANT 2 s behind, crossing unknown (joined
+    /// mid-lap); HUL crossed at 1 010 000 on 100 s laps.
+    fn timing_only(clock_ms: i64) -> DashboardView {
+        let board = format!(
+            r#"{{"type": "board", "lap": 20, "total_laps": 71, "session_type": "R",
+            "event_name": "São Paulo Grand Prix", "clock_ms": {clock_ms},
+            "board": [
+              {{"driver_number": 4, "code": "NOR", "position": 1, "gap_to_leader_ms": 0,
+               "lap_started_ms": 1000000, "last_lap_time_ms": 90000}},
+              {{"driver_number": 12, "code": "ANT", "position": 2, "gap_to_leader_ms": 2000,
+               "last_lap_time_ms": 90000}},
+              {{"driver_number": 27, "code": "HUL", "position": 3, "gap_to_leader_ms": 9000,
+               "lap_started_ms": 1010000, "last_lap_time_ms": 100000}}],
+            "predictions": [], "focus": null}}"#
+        );
+        to_view(&serde_json::from_str(&board).unwrap())
+    }
+
+    #[test]
+    fn without_positions_cars_drive_round_on_the_race_clock() {
+        let track = interlagos();
+        let half = timing_only(1_045_000);
+        let [nor, ant, hul] = [0, 1, 2].map(|i| place(&half.cars_on_track[i]));
+        // 45 s into a 90 s lap: half way round.
+        assert_eq!(nor, track.point_at(0.5));
+        // Crossing unknown: 2 s behind the leader.
+        assert_eq!(ant, track.point_at(0.5 - 2.0 / 90.0));
+        // 35 s into a 100 s lap.
+        assert_eq!(hul, track.point_at(0.35));
+
+        // 30 s later everyone has moved on.
+        let later = timing_only(1_075_000);
+        assert_eq!(place(&later.cars_on_track[0]), track.point_at(75.0 / 90.0));
+        assert_ne!(place(&later.cars_on_track[1]), ant);
+
+        // Overdue: eases towards the line, never over it, in order.
+        let overdue = timing_only(1_200_000);
+        let nor = track.point_at(
+            1.0 - (1.0 - EASE_FROM) * (-(200.0 / 90.0 - EASE_FROM) / (1.0 - EASE_FROM)).exp(),
+        );
+        assert_eq!(place(&overdue.cars_on_track[0]), nor);
+        assert_ne!(
+            place(&overdue.cars_on_track[0]),
+            place(&overdue.cars_on_track[2])
+        );
+    }
+
+    #[test]
+    fn timing_placed_cars_get_a_trail_along_the_track_for_smooth_playback() {
+        let track = interlagos();
+        // 45 s into NOR's lap, 1 s into a crossing for HUL's next lap.
+        let view = timing_only(1_045_100);
+        let nor = &view.cars_on_track[0];
+        let times: Vec<f64> = nor.trail.iter().map(|s| s[0]).collect();
+        // Every 250 ms over the last 4 s of race time, oldest first, on
+        // whole steps so the next update repeats the same times.
+        assert_eq!(times.len(), 17);
+        assert_eq!(times.first(), Some(&1_041_000.0));
+        assert_eq!(times.last(), Some(&1_045_000.0));
+        assert!(times.windows(2).all(|w| w[1] - w[0] == 250.0));
+        // Along the track (not a straight line), ending where it's drawn.
+        let [_, x, y] = nor.trail[nor.trail.len() - 1];
+        assert_eq!([x, y], track.point_at(45.0 / 90.0));
+        let [_, x0, y0] = nor.trail[0];
+        assert_eq!([x0, y0], track.point_at(41.0 / 90.0));
+
+        // Only since the car crossed the line.
+        let just_crossed = timing_only(1_011_100);
+        let hul = &just_crossed.cars_on_track[2];
+        assert!(hul.trail.iter().all(|s| s[0] >= 1_010_000.0));
+        assert_eq!(hul.trail.len(), 5);
+        // A car whose crossing we never saw (placed by gap) has none.
+        assert!(view.cars_on_track[1].trail.is_empty());
+    }
+
+    #[test]
+    fn with_no_lap_times_cars_are_paced_on_the_outline_lap_not_a_guess() {
+        let track = interlagos();
+        let board = r#"{"type": "board", "lap": 0, "session_type": "R",
+            "event_name": "São Paulo Grand Prix", "clock_ms": 1060000,
+            "board": [
+              {"driver_number": 4, "code": "NOR", "position": 1, "gap_to_leader_ms": 0,
+               "lap_started_ms": 1000000},
+              {"driver_number": 12, "code": "ANT", "position": 2, "gap_to_leader_ms": 800,
+               "lap_started_ms": 1000800}],
+            "predictions": [], "focus": null}"#;
+        let record: Record = serde_json::from_str(board).unwrap();
+        // Interlagos's committed outline has no reference lap: its length
+        // at 55 m/s.
+        let lap_s = track.lap_length() / ASSUMED_SPEED_DM_S;
+        assert_eq!(typical_lap_s(&record, track), lap_s);
+        let view = to_view(&record);
+        // 60 s into a 77 s lap. (Paced on a fixed 75 s guess, Singapore's
+        // 98 s lap 1 had every car at the line after 74 s.)
+        assert_eq!(place(&view.cars_on_track[0]), track.point_at(60.0 / lap_s));
+        assert_ne!(place(&view.cars_on_track[0]), place(&view.cars_on_track[1]));
+    }
+
+    #[test]
+    fn cars_in_the_pits_are_off_the_map_and_practice_never_spaces_by_gap() {
+        let board = r#"{"type": "board", "lap": 3, "session_type": "FP1",
+            "event_name": "São Paulo Grand Prix",
+            "board": [
+              {"driver_number": 55, "code": "SAI", "position": 1,
+               "gap_to_leader_ms": 0, "x": 100, "y": 200, "on_track": true},
+              {"driver_number": 77, "code": "BOT", "position": 2, "in_pit": true,
+               "gap_to_leader_ms": 900, "x": 50, "y": 50, "on_track": true},
+              {"driver_number": 11, "code": "PER", "position": 3,
+               "gap_to_leader_ms": 1200}],
+            "predictions": [], "focus": null}"#;
+        let view = to_view(&serde_json::from_str(board).unwrap());
+
+        // BOT is in the garage; PER has no live position, and in practice
+        // a gap is not a place on track.
+        let numbers: Vec<u32> = view.cars_on_track.iter().map(|c| c.number).collect();
+        assert_eq!(numbers, [55]);
+    }
+
     #[test]
     fn live_positions_place_cars_and_retired_or_off_track_cars_are_removed() {
         let board = r#"{"type": "board", "lap": 20, "total_laps": 71,
+            "event_name": "São Paulo Grand Prix",
             "board": [
               {"driver_number": 4, "code": "NOR", "position": 1,
                "gap_to_leader_ms": 0, "x": -4512, "y": 1873, "on_track": true,
@@ -1417,7 +2386,7 @@ mod tests {
 
     #[test]
     fn waiting_page_shows_no_made_up_numbers() {
-        let view = waiting_view("/ws");
+        let view = waiting_view("/ws", None);
 
         assert!(view.predictions.is_empty() && view.cars_on_track.is_empty());
         assert!(view.gap_ahead.is_none() && view.gap_behind.is_none() && view.tyres.is_none());

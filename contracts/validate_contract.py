@@ -54,6 +54,9 @@ def main():
     heartbeat = load("heartbeat")
     track_status = load("track_status")
     car_positions = load("car_positions")
+    race_control = load("race_control")
+    weather = load("weather")
+    track_outline = load("track_outline")
 
     # (description, message, should_be_accepted)
     cases = [
@@ -127,6 +130,41 @@ def main():
         ("seq of zero", with_envelope(timing_update, seq=0), False),
         ("invalid session_type", with_payload(session_start, session_type="FP4"), False),
         ("empty driver roster", with_payload(session_start, drivers=[]), False),
+        ("session_start with a status", with_payload(session_start, status="started"), True),
+        ("session_start with a null status", with_payload(session_start, status=None), True),
+        ("status in F1's own casing", with_payload(session_start, status="Started"), False),
+        ("valid race_control", race_control, True),
+        ("track-wide flag, no car or sector", with_payload(race_control, scope="track", driver_number=None, lap=None), True),
+        ("flag not in the enum", with_payload(race_control, flag="purple"), False),
+        ("race_control without its message", without(race_control, "message"), False),
+        ("valid weather", weather, True),
+        ("weather with unknown readings", with_payload(weather, air_temp_c=None, rainfall=None), True),
+        ("humidity over 100%", with_payload(weather, humidity_pct=140), False),
+        ("rainfall as a string", with_payload(weather, rainfall="0"), False),
+        ("valid track_outline", track_outline, True),
+        (
+            "track_outline with unknown circuit",
+            with_payload(track_outline, circuit=None, circuit_key=None),
+            True,
+        ),
+        (
+            "track_outline too short to be a lap",
+            with_payload(track_outline, points=track_outline["payload"]["points"][:5]),
+            False,
+        ),
+        (
+            "track_outline point with three coordinates",
+            with_payload(track_outline, points=[[1, 2, 3]] * 30),
+            False,
+        ),
+        (
+            "track_outline points as floats",
+            with_payload(track_outline, points=[[1.5, 2.0]] * 30),
+            False,
+        ),
+        ("track_outline without a source", without(track_outline, "source"), False),
+        ("track_outline without a lap time", without(track_outline, "lap_ms"), True),
+        ("track_outline lap time of 2 s", with_payload(track_outline, lap_ms=2000), False),
     ]
 
     failures = 0

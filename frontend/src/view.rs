@@ -21,15 +21,31 @@ pub struct DashboardView {
     /// Our car's tyres, e.g. "MEDIUM · 12 laps · 1 stop". `None` shows a
     /// dash. (Timing data has compound and age, not a wear percentage.)
     pub tyres: Option<String>,
+    /// Our compound's fitted wear and what it rests on, e.g. "wear 0.056
+    /// s/lap · 750 laps". `None` without a focus car or a tyre fit.
+    pub tyre_wear: Option<String>,
+    /// Every dry compound's fitted numbers, one per line (the stat's
+    /// tooltip). Empty without a tyre fit.
+    pub tyre_fit_detail: String,
     pub session: String,
+    /// Every car in running order, for the driver menu.
+    pub roster: Vec<RosterEntry>,
+    /// The car this page is built around: the viewer's choice, else the
+    /// backend's FOCUS_DRIVER; `None` for neither.
+    pub focus: Option<u32>,
+    /// Latest weather at the track; `None` before any.
+    pub weather: Option<WeatherView>,
+    /// The flag our car is seeing, which colours the top bar; `None` green.
+    pub flag: Option<FlagView>,
     pub gap_ahead: Option<Gap>,
     pub gap_behind: Option<Gap>,
     /// Every car in running order, retired cars last.
     pub tower: Vec<TowerRow>,
     /// Our car's sector times. `None` without a focus car or timing.
     pub sectors: Option<SectorTimes>,
-    /// Circuit drawn in the track map.
-    pub track: &'static TrackOutline,
+    /// Circuit drawn in the track map; `None` when we have no outline for
+    /// it (or don't know the circuit yet), which shows no map.
+    pub track: Option<&'static TrackOutline>,
     pub cars_on_track: Vec<TrackCar>,
     pub offensive: Recommendation,
     pub defensive: Recommendation,
@@ -47,6 +63,35 @@ pub struct DashboardView {
     /// Backend WebSocket URL for live updates. `None` renders the page
     /// static, with no connection attempt (Sprint 4).
     pub ws_url: Option<String>,
+    /// Watching an uploaded race instead of the live feed (settings →
+    /// historic): what it is, for the banner. `None` is live.
+    pub historic: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RosterEntry {
+    pub number: u32,
+    pub code: String,
+}
+
+/// Each reading ready to show; `None` is unknown.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WeatherView {
+    pub air: Option<String>,
+    pub track: Option<String>,
+    pub humidity: Option<String>,
+    pub pressure: Option<String>,
+    pub wind: Option<String>,
+    pub rain: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlagView {
+    /// CSS: `red`, `black`, `safety-car`, `vsc`, `black-orange`,
+    /// `black-white`, `blue`, `yellow`, `chequered`.
+    pub class: &'static str,
+    /// What to say, e.g. race control's own message for a blue flag.
+    pub label: String,
 }
 
 /// Time gap to the car directly ahead or behind.
@@ -73,6 +118,9 @@ pub struct TowerRow {
     pub role: CarRole,
     /// "PIT" in the pit lane, "OUT" once retired.
     pub status: Option<&'static str>,
+    /// Hover text for the tyre: our car's fitted wear and what it rests
+    /// on. `None` for other cars.
+    pub tyre_note: Option<String>,
 }
 
 /// Our car's sectors and lap: latest time and personal best of each.
@@ -194,6 +242,12 @@ impl DashboardView {
             lap: 34,
             total_laps: 58,
             tyres: Some("SOFT · 14 laps · 1 stop".into()),
+            tyre_wear: Some("wear 0.082 s/lap · 160 laps".into()),
+            roster: Vec::new(),
+            focus: None,
+            weather: None,
+            flag: None,
+            tyre_fit_detail: String::new(),
             session: "Race".into(),
             gap_ahead: Some(Gap {
                 position: 4,
@@ -220,6 +274,7 @@ impl DashboardView {
                 tyre_laps: Some(laps),
                 role,
                 status: None,
+                tyre_note: None,
             })
             .collect(),
             sectors: Some(SectorTimes {
@@ -242,7 +297,7 @@ impl DashboardView {
                 neutralised: None,
                 note: None,
             }),
-            track: track::interlagos(),
+            track: Some(track::interlagos()),
             cars_on_track: [
                 (1, "P1", 0.71, CarRole::Other),
                 (2, "P2", 0.64, CarRole::Other),
@@ -314,6 +369,7 @@ impl DashboardView {
             snapshot_windows: SNAPSHOT_WINDOWS.to_vec(),
             selected_snapshot: Some(15),
             ws_url: None,
+            historic: None,
         }
     }
 }

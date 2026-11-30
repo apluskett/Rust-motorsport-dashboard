@@ -25,17 +25,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// BACKEND_HTTP_URL, else worked out from BACKEND_WS_URL, else localhost.
     pub fn from_env() -> Self {
-        let base = std::env::var("BACKEND_HTTP_URL")
-            .ok()
-            .or_else(|| {
-                std::env::var("BACKEND_WS_URL")
-                    .ok()
-                    .map(|ws| http_base(&ws))
-            })
-            .unwrap_or_else(|| "http://localhost:3000".to_owned());
-        Self::new(&base)
+        Self::new(&backend_http_base())
     }
 
     pub fn new(base: &str) -> Self {
@@ -79,6 +70,19 @@ impl Capture {
     }
 }
 
+/// The backend's HTTP base URL: BACKEND_HTTP_URL, else worked out from
+/// BACKEND_WS_URL, else localhost.
+pub fn backend_http_base() -> String {
+    std::env::var("BACKEND_HTTP_URL")
+        .ok()
+        .or_else(|| {
+            std::env::var("BACKEND_WS_URL")
+                .ok()
+                .map(|ws| http_base(&ws))
+        })
+        .unwrap_or_else(|| "http://localhost:3000".to_owned())
+}
+
 /// `ws://backend:3000/ws` -> `http://backend:3000`.
 fn http_base(ws_url: &str) -> String {
     let url = if let Some(rest) = ws_url.strip_prefix("wss://") {
@@ -94,21 +98,40 @@ fn http_base(ws_url: &str) -> String {
 /// The backend's 201 reply (backend/src/api/snapshots.rs).
 #[derive(Debug, Deserialize)]
 struct Saved {
-    id: i64,
+    /// `None` when the backend filed the capture in its data lake but
+    /// couldn't index it in the database (it was down).
+    id: Option<i64>,
     seconds: u64,
+    /// Laps the leader had completed.
     lap: i16,
+    /// Absent from older backends.
+    #[serde(default)]
+    total_laps: Option<u32>,
     timing_updates: usize,
     predictions: usize,
 }
 
 impl Saved {
+    /// The lap as the header shows it: the one being run in a race (capped
+    /// at the distance), laps completed otherwise. Same rule as bridge.rs.
+    fn shown_lap(&self) -> i64 {
+        let done = i64::from(self.lap);
+        match self.total_laps {
+            Some(total) => (done + 1).min(i64::from(total)),
+            None => done,
+        }
+    }
+
     fn summary(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let saved = match self.id {
+            Some(id) => format!("Saved snapshot #{id}"),
+            None => "Saved snapshot (database down: filed, not indexed yet)".to_owned(),
+        };
         format!(
-            "Saved snapshot #{}: last {} s at lap {} ({} timing update{}, {} prediction{})",
-            self.id,
+            "{saved}: last {} s at lap {} ({} timing update{}, {} prediction{})",
             self.seconds,
-            self.lap,
+            self.shown_lap(),
             self.timing_updates,
             plural(self.timing_updates),
             self.predictions,
@@ -173,6 +196,33 @@ mod tests {
             saved.summary(),
             "Saved snapshot #7: last 15 s at lap 34 (20 timing updates, 1 prediction)"
         );
+    }
+
+    #[test]
+    fn an_unindexed_capture_still_says_it_was_saved() {
+        let saved: Saved = serde_json::from_str(
+            r#"{"id": null, "indexed": false, "seconds": 15, "lap": 3,
+                "timing_updates": 2, "predictions": 1}"#,
+        )
+        .unwrap();
+        assert!(saved.summary().starts_with("Saved snapshot (database down"));
+    }
+
+    #[test]
+    fn summary_lap_matches_the_header() {
+        let saved = |lap: i16, total: &str| {
+            serde_json::from_str::<Saved>(&format!(
+                r#"{{"id": 1, "seconds": 5, "lap": {lap}, "total_laps": {total},
+                    "timing_updates": 1, "predictions": 0}}"#
+            ))
+            .unwrap()
+            .shown_lap()
+        };
+        // 33 completed: the header says lap 34.
+        assert_eq!(saved(33, "71"), 34);
+        assert_eq!(saved(71, "71"), 71);
+        assert_eq!(saved(0, "71"), 1);
+        assert_eq!(saved(5, "null"), 5);
     }
 
     #[tokio::test]

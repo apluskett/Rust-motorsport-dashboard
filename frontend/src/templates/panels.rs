@@ -43,7 +43,8 @@ pub fn timing_tower(view: &DashboardView) -> Markup {
                                         td.num { (row.interval) }
                                     }
                                 }
-                                td.tyre { (tyre_badge(row.compound.as_deref())) }
+                                // Our car's fitted tyre wear on hover.
+                                td.tyre title=[row.tyre_note.as_deref()] { (tyre_badge(row.compound.as_deref())) }
                                 td.num.laps {
                                     (row.tyre_laps.map_or("—".to_owned(), |n| n.to_string()))
                                 }
@@ -106,20 +107,35 @@ fn map_delay_ms() -> u64 {
     *DELAY
 }
 
+/// The circuit name the page and the live feed compare (empty: no map).
+fn circuit(view: &DashboardView) -> &str {
+    view.track.map_or("", |t| t.circuit.as_str())
+}
+
 pub fn track_map(view: &DashboardView) -> Markup {
-    let track = view.track;
+    let Some(track) = view.track else {
+        return html! {
+            section.panel.track-map id=(ids::TRACK_MAP) data-circuit="" {
+                div.panel-head {
+                    h2.label { "Track map & on-track positions" }
+                    span.label { (super::header::lap(view)) }
+                }
+                p.label { "No track map for this circuit yet: it draws itself once a car has run a full lap." }
+                (car_feed(view))
+            }
+        };
+    };
     let vb = track.view_box(0.06);
     // Marker sizes scale with the circuit so every track looks alike.
     let car_r = vb.span() * 0.016;
-    let corner_font = vb.span() * 0.03;
     let car_font = vb.span() * 0.038;
     let [sf_x, sf_y] = track.points[0];
     html! {
-        section.panel.track-map id=(ids::TRACK_MAP) {
+        section.panel.track-map id=(ids::TRACK_MAP) data-circuit=(track.circuit) {
             div.panel-head {
                 h2.label { "Track map & on-track positions" }
                 span.label {
-                    (track.circuit)
+                    (track.circuit) " · " (super::header::lap(view))
                     // Filled in by the page script once live positions arrive.
                     span #map-delay {}
                 }
@@ -129,11 +145,6 @@ pub fn track_map(view: &DashboardView) -> Markup {
                 path.track d=(track.svg_path()) {}
                 circle.start-finish cx=(sf_x) cy=(sf_y) r=(car_r * 0.6) {
                     title { "Start / finish" }
-                }
-                @for c in &track.corners {
-                    text.corner x=(c.x) y=(c.y) font-size=(corner_font) {
-                        (c.number) (c.letter)
-                    }
                 }
                 // The page script (layout.rs CAR_MAP_JS) keeps these dots
                 // and glides them to each update's places; data-* sizes
@@ -159,10 +170,12 @@ pub fn track_map(view: &DashboardView) -> Markup {
 
 /// The cars' places for the page script, as JSON in a hidden element.
 /// Every live update replaces it; the track map itself is never resent.
+/// `data-circuit` names the circuit the update is for: when it differs
+/// from the one drawn, the page script reloads to draw the new one.
 pub fn car_feed(view: &DashboardView) -> Markup {
     let cars = serde_json::to_string(&view.cars_on_track).unwrap_or_else(|_| "[]".into());
     html! {
-        div #(ids::CAR_FEED) hidden data-cars=(cars) {}
+        div #(ids::CAR_FEED) hidden data-cars=(cars) data-circuit=(circuit(view)) {}
     }
 }
 

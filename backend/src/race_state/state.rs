@@ -102,8 +102,115 @@ pub struct SessionStart {
     /// Optional in the contract (added after v1), so absent means unknown.
     #[serde(default)]
     pub total_laps: Option<u32>,
+    /// F1's SessionStatus. Optional (added after v1): absent means unknown.
+    #[serde(default)]
+    pub status: Option<SessionStatus>,
     pub source: String,
     pub drivers: Vec<SessionDriver>,
+}
+
+/// A flag from race control, from a `race_control` message. See
+/// DATA_CONTRACT.md.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RaceControl {
+    pub recorded_at: String,
+    pub flag: Flag,
+    pub scope: FlagScope,
+    pub sector: Option<u32>,
+    pub driver_number: Option<u32>,
+    pub lap: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flag {
+    Green,
+    Yellow,
+    DoubleYellow,
+    Clear,
+    Red,
+    Chequered,
+    Blue,
+    BlackAndWhite,
+    Black,
+    BlackAndOrange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagScope {
+    Track,
+    Sector,
+    Driver,
+}
+
+/// The latest weather at the track, from a `weather` message.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    pub recorded_at: String,
+    pub air_temp_c: Option<f64>,
+    pub track_temp_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
+    pub rainfall: Option<bool>,
+    pub wind_speed_ms: Option<f64>,
+    pub wind_direction_deg: Option<u32>,
+}
+
+/// The circuit's shape for the track map, from a `track_outline` message:
+/// one clean lap in F1's own position coordinates (decimetres), starting
+/// at the start/finish line. Ingestion takes it from an earlier session in
+/// F1's archive (DATA_CONTRACT.md).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackOutline {
+    pub season: u32,
+    pub event_name: String,
+    pub circuit: Option<String>,
+    pub circuit_key: Option<u32>,
+    pub source: String,
+    /// How long that lap took: paces cars with no position feed before
+    /// they have a lap time of their own. Optional in the contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lap_ms: Option<u32>,
+    pub points: Vec<[i64; 2]>,
+}
+
+impl TrackOutline {
+    /// The outline as sent to dashboards on `/ws` and replay sockets:
+    /// its fields under `"type": "track_outline"`.
+    pub fn frame(&self) -> String {
+        #[derive(Serialize)]
+        struct Frame<'a> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            #[serde(flatten)]
+            outline: &'a TrackOutline,
+        }
+        serde_json::to_string(&Frame {
+            kind: "track_outline",
+            outline: self,
+        })
+        .expect("an outline always serializes")
+    }
+}
+
+/// Where the session is, from F1's SessionStatus. See DATA_CONTRACT.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    /// Before the start.
+    Inactive,
+    /// Lights out; also after a red-flag restart.
+    Started,
+    /// Suspended (red flag).
+    Aborted,
+    Finished,
+    Finalised,
+    Ends,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -272,7 +379,12 @@ mod tests {
     #[test]
     fn test_contract_examples_parse() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/examples");
-        for name in ["session_start.json", "timing_update.json", "heartbeat.json"] {
+        for name in [
+            "session_start.json",
+            "timing_update.json",
+            "heartbeat.json",
+            "track_outline.json",
+        ] {
             let text = std::fs::read_to_string(format!("{dir}/{name}")).expect("example exists");
             let message: RaceMessage = serde_json::from_str(&text).expect(name);
             match message.message_type.as_str() {
@@ -281,6 +393,11 @@ mod tests {
                 }
                 "timing_update" => {
                     serde_json::from_value::<RaceState>(message.payload).expect(name);
+                }
+                "track_outline" => {
+                    let outline: TrackOutline =
+                        serde_json::from_value(message.payload).expect(name);
+                    crate::race_state::validation::validate_track_outline(&outline).expect(name);
                 }
                 _ => {}
             }

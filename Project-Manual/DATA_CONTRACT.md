@@ -58,7 +58,7 @@ Every message is a JSON object with a `type` discriminator:
 | Field | Type | Notes |
 |---|---|---|
 | `v` | integer | Contract version. Currently `1`. Rust rejects anything it doesn't know. |
-| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, or `heartbeat`. |
+| `type` | string | `session_start`, `timing_update`, `track_status`, `car_positions`, `race_control`, `weather`, `track_outline`, or `heartbeat`. |
 | `seq` | integer | Monotonic, starts at 1 on each new connection. |
 | `sent_at` | string | RFC 3339 UTC, millisecond precision. When Python sent it. |
 | `payload` | object | Shape determined by `type`. |
@@ -124,6 +124,17 @@ lap count. Ingestion sends `session_start` again when it changes (e.g. a
 shortened race), and on every reconnect; the backend treats a repeat of
 the same session as an update, not a new session. Added after v1 shipped;
 as an optional field it does not bump `v` (see Versioning).
+
+`status` (string or null, optional) is F1's `SessionStatus`, lowercased:
+`inactive` (before the start), `started` (lights out, and again after a
+red-flag restart), `aborted` (red flag: the session is suspended),
+`finished`, `finalised`, `ends`. Ingestion reads the newest entry of
+`SessionData.StatusSeries` from this session, falling back to
+`SessionInfo.SessionStatus` (archive downloads have only the latter), and
+sends `session_start` again whenever it changes. Null when unknown. The
+backend holds back start-dependent numbers (predictions, strategy, tyre
+wear, gaps) until `started`, and freezes them while `aborted`. Added
+after v1 shipped; optional, so it does not bump `v`.
 
 The driver roster arrives here rather than being inferred from timing
 updates, because `timing_records.driver_id` is a foreign key — the
@@ -302,6 +313,126 @@ the race (no new simulation run); they only move the cars on the
 dashboard's map. The track outline (`frontend/static/tracks/`) is built in
 the same coordinate system, so the frontend rotates and flips each point
 the same way the outline was and the car lands on the track.
+
+### `race_control`
+
+A flag from F1's race control. Added after v1 shipped; as a new `type`
+it does not bump `v`.
+
+```json
+{
+  "v": 1,
+  "type": "race_control",
+  "seq": 2210,
+  "sent_at": "2025-11-09T17:50:24.512Z",
+  "payload": {
+    "recorded_at": "2025-11-09T17:50:24.000Z",
+    "flag": "blue",
+    "scope": "driver",
+    "sector": null,
+    "driver_number": 44,
+    "lap": 35,
+    "message": "WAVED BLUE FLAG FOR CAR 44 (HAM) TIMED AT 14:50:23"
+  }
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `recorded_at` | string | yes | F1's time for the message. |
+| `flag` | string | yes | `green`, `yellow`, `double_yellow`, `clear`, `red`, `chequered`, `blue`, `black_and_white`, `black`, `black_and_orange`. |
+| `scope` | string | yes | `track`, `sector` (a marshal sector) or `driver` (one car). |
+| `sector` | integer or null | yes | The marshal sector, for `scope: sector`. |
+| `driver_number` | integer or null | yes | The car, for `scope: driver`. |
+| `lap` | integer or null | yes | The leader's lap, when F1 gives one. |
+| `message` | string | yes | Race control's own text, for the dashboard. |
+
+Only F1's `RaceControlMessages` with `Category: Flag` are sent; penalties,
+track limits and the like are not (yet). The dashboard colours the top
+bar with the flag shown to the viewer's car: driver flags (`blue`,
+`black_and_white`, ...) are for that car only, and `chequered` ends the
+session. Sector yellows name a marshal sector, not a car, so they are
+not attributed to a driver; the whole-track `yellow` comes from
+`track_status`.
+
+Like `track_status`, ingestion resends the session's whole race-control
+history after `session_start` on every new connection, and the backend
+treats a message it already has (same `recorded_at` and `message`) as a
+repeat.
+
+### `weather`
+
+The latest weather reading at the track, from F1's `WeatherData` (about
+once a minute). Added after v1 shipped; as a new `type` it does not bump
+`v`.
+
+```json
+{
+  "v": 1,
+  "type": "weather",
+  "seq": 2211,
+  "sent_at": "2026-11-22T04:41:07.512Z",
+  "payload": {
+    "recorded_at": "2026-11-22T04:41:07.000Z",
+    "air_temp_c": 11.6,
+    "track_temp_c": 13.1,
+    "humidity_pct": 37.9,
+    "pressure_hpa": 945.0,
+    "rainfall": false,
+    "wind_speed_ms": 1.4,
+    "wind_direction_deg": 204
+  }
+}
+```
+
+Every reading is a number (or `rainfall` a boolean), or `null` when F1
+didn't send it or sent something unreadable. Ingestion sends `weather`
+when the reading changes, and again after `session_start` on every new
+connection. Each replaces the last; there is no history.
+
+### `track_outline`
+
+The circuit's shape, for the dashboard's track map: one clean lap of one
+car, from an earlier session at the same circuit in F1's archive
+(`ingestion/src/Ingestion/track_outline.py`). Added after v1 shipped; as a
+new `type` it does not bump `v`.
+
+```json
+{
+  "v": 1,
+  "type": "track_outline",
+  "seq": 4,
+  "sent_at": "2026-10-11T11:07:38.120Z",
+  "payload": {
+    "season": 2026,
+    "event_name": "Singapore Grand Prix",
+    "circuit": "Singapore",
+    "circuit_key": 61,
+    "source": "F1 archive: 2026 Singapore Grand Prix Qualifying, car 3, 91.1 s lap",
+    "lap_ms": 91100,
+    "points": [[-1580, 1203], [-1012, 2288], "... 20 to 20000 points"]
+  }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `season`, `event_name` | integer, string | The session's, as in `session_start`: the dashboard matches the outline to the race by these. |
+| `circuit` | string or null | F1's short circuit name. |
+| `circuit_key` | integer or null | F1's own circuit id (`SessionInfo.Meeting.Circuit.Key`). |
+| `source` | string | Where the lap came from, shown nowhere but kept for citing. |
+| `lap_ms` | integer or null, optional | How long that lap took. Paces cars with no position feed before they have a lap time of their own. |
+| `points` | array of `[x, y]` integers | F1's own position coordinates (decimetres), the same as `car_positions`, starting at the start/finish line in the direction of travel. |
+
+Ingestion sends it once per event, after `session_start`, and again after
+every later `session_start` (a new session or a new connection). With no
+F1 account, no network, or no earlier session in the archive, it isn't
+sent; the dashboard then learns the map from `car_positions` instead.
+
+**[decision] Raw coordinates, not a drawing.** The points are the feed's
+own coordinates, unrotated, so a car's `car_positions` sample is on the
+outline with no alignment step. Turning the map to fit the panel is the
+frontend's business.
 
 ### `heartbeat`
 

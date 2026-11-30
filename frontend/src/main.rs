@@ -8,26 +8,15 @@
 
 mod bridge;
 mod capture;
+mod historic;
 mod live_updates;
 mod replay;
 mod routes;
 mod templates;
 mod track;
+mod track_builder;
 mod view;
 mod ws_test;
-
-use axum::{Router, routing::get};
-use maud::Markup;
-
-use crate::view::DashboardView;
-
-async fn dashboard() -> Markup {
-    templates::dashboard_page(&DashboardView::sample())
-}
-
-fn app() -> Router {
-    Router::new().route("/", get(dashboard))
-}
 
 #[tokio::main]
 async fn main() {
@@ -45,15 +34,20 @@ async fn main() {
     let live = bridge::Live::new();
     bridge::spawn(backend_url, live.clone());
 
-    axum::serve(listener, routes::router(live, capture::Capture::from_env()))
-        .await
-        .expect("Axum server failed");
+    let historic = historic::Historic::new(&capture::backend_http_base());
+    axum::serve(
+        listener,
+        routes::router(live, capture::Capture::from_env(), historic),
+    )
+    .await
+    .expect("Axum server failed");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::templates::ids;
+    use crate::view::DashboardView;
 
     fn render_sample() -> String {
         templates::dashboard_page(&DashboardView::sample()).into_string()
@@ -64,8 +58,10 @@ mod tests {
         let page = render_sample();
         for id in [
             ids::LAP,
-            ids::TYRE_DEG,
             ids::SESSION,
+            ids::WEATHER,
+            ids::FLAG_STATE,
+            ids::FOCUS_ROSTER,
             ids::TOWER,
             ids::TRACK_MAP,
             ids::SECTOR_TIMES,
@@ -132,5 +128,31 @@ mod tests {
         };
         let page = templates::dashboard_page(&view).into_string();
         assert!(page.contains("<title>&lt;script&gt; — Strategy"));
+    }
+
+    #[test]
+    fn settings_menu_has_theme_and_data_source() {
+        let html = render_sample();
+        assert!(html.contains("id=\"settings-panel\""));
+        assert!(html.contains("name=\"theme\" value=\"light\""));
+        assert!(html.contains("name=\"mode\" value=\"live\" checked"));
+        assert!(html.contains("id=\"historic-file\""));
+        assert!(
+            !html.contains("class=\"historic-banner\""),
+            "live page has no banner"
+        );
+    }
+
+    #[test]
+    fn a_historic_page_says_so_everywhere() {
+        let mut view = DashboardView::sample();
+        view.historic = Some("2026 Las Vegas Grand Prix, race · your file · 10×".into());
+        let html = templates::dashboard_page(&view).into_string();
+        assert!(html.contains("class=\"historic-banner\""));
+        assert!(html.contains("Historic replay — not live"));
+        assert!(html.contains("Las Vegas Grand Prix, race"));
+        assert!(html.contains("<title>HISTORIC · "));
+        assert!(html.contains("class=\"dashboard historic\""));
+        assert!(html.contains("name=\"mode\" value=\"historic\" checked"));
     }
 }

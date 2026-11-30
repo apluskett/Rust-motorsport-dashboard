@@ -51,6 +51,9 @@ MESSAGE_TYPES = (
     "timing_update",
     "track_status",
     "car_positions",
+    "race_control",
+    "weather",
+    "track_outline",
     "heartbeat",
 )
 DEFAULT_SOURCE = "f1_livetiming"
@@ -95,6 +98,23 @@ _TIMING_STATE_KEYS = (
     "Stopped",
 )
 _STINT_KEYS = ("Compound", "TotalLaps")
+
+# Topics that describe one session. When F1 moves the feed on to the next
+# session (qualifying -> race) it sends no new snapshot, only fresh frames,
+# and merging those onto the old session's state leaves qualifying's lap
+# counts and stints under the race's. These are cleared on a session change;
+# DriverList, WeatherData and the like carry over.
+_SESSION_SCOPED_TOPICS = (
+    "TimingData",
+    "TimingAppData",
+    "TimingStats",
+    "LapCount",
+    "SessionData",
+    "RaceControlMessages",
+    "TrackStatus",
+    "TopThree",
+    "TeamRadio",
+)
 
 
 class ShapeError(ValueError):
@@ -288,6 +308,14 @@ class FeedState:
 
     def __init__(self) -> None:
         self._topics: dict[str, dict] = {}
+        # Every topic this feed has carried, across sessions (a live feed
+        # carries SessionData; an archive download doesn't).
+        self.seen: set[str] = set()
+
+    def session_key(self) -> Any:
+        """F1's id for the session the feed is on (SessionInfo.Key); None
+        until SessionInfo arrives. Qualifying and the race differ."""
+        return self.topic("SessionInfo").get("Key")
 
     def topic(self, name: str) -> dict:
         """Merged state of one topic; {} if nothing has arrived yet."""
@@ -303,6 +331,7 @@ class FeedState:
         for topic, payload in snapshot.items():
             if not isinstance(payload, dict):
                 continue
+            self.seen.add(topic)
             self._topics[topic] = _merge({}, payload)
             if topic in ("TimingData", "TimingAppData"):
                 for key in _driver_lines(payload):
@@ -316,6 +345,15 @@ class FeedState:
         """
         if not isinstance(payload, dict):
             return {}  # .z topics are base64 strings; nothing to merge
+        self.seen.add(topic)
+
+        if topic == "SessionInfo" and self._is_new_session(payload):
+            for name in _SESSION_SCOPED_TOPICS:
+                self._topics.pop(name, None)
+            # A new session's SessionInfo arrives whole; don't keep fields
+            # the old one had and this one doesn't.
+            self._topics["SessionInfo"] = _merge({}, payload)
+            return {}
 
         changed: dict[int, LapEvent] = {}
         if topic == "TimingData":
@@ -330,6 +368,10 @@ class FeedState:
 
         _merge(self._topics.setdefault(topic, {}), payload)
         return changed
+
+    def _is_new_session(self, payload: dict) -> bool:
+        old, new = self.session_key(), payload.get("Key")
+        return old is not None and new is not None and new != old
 
 
 # --- Payload shaping -------------------------------------------------------
@@ -421,6 +463,65 @@ def _shape_driver(key: str, entry: dict) -> dict | None:
     }
 
 
+# F1's SessionStatus values and their contract spelling.
+_SESSION_STATUSES = {
+    "Inactive": "inactive",
+    "Started": "started",
+    "Aborted": "aborted",
+    "Finished": "finished",
+    "Finalised": "finalised",
+    "Ends": "ends",
+}
+# StatusSeries entries older than this before the session's start belong to
+# an earlier session: F1 resends the previous session's history when the
+# feed moves on (qualifying -> race on one connection).
+_STATUS_LOOKBACK = timedelta(hours=6)
+
+
+def session_status(state: FeedState) -> str | None:
+    """The session's status in contract spelling, or None if unknown.
+
+    The newest SessionData.StatusSeries entry from this session (it carries
+    every change, red-flag Aborted -> Started included). SessionInfo's own
+    SessionStatus is used only on a feed that never carries SessionData (an
+    archive download): live, F1 has sent the race's first SessionInfo with
+    a stale "Started" an hour before lights out (captures/2026-11-01.jsonl).
+    On a feed with SessionData, a session with nothing in the series yet
+    hasn't started: F1 adds Started at lights out, and a snapshot taken
+    mid-session carries the whole series.
+    """
+    info = state.topic("SessionInfo")
+    start = _session_start_utc(info)
+    series = state.topic("SessionData").get("StatusSeries")
+    newest: str | None = None
+    if isinstance(series, dict):
+        entries = sorted(
+            (
+                (int(k), v)
+                for k, v in series.items()
+                if k.isdigit() and isinstance(v, dict)
+            ),
+            key=lambda kv: kv[0],
+        )
+        for _, entry in entries:
+            status = entry.get("SessionStatus")
+            if status not in _SESSION_STATUSES:
+                continue
+            if start is not None:
+                try:
+                    when = parse_utc(entry.get("Utc"))
+                except (TypeError, ValueError):
+                    continue
+                if when < start - _STATUS_LOOKBACK:
+                    continue
+            newest = status
+    if newest is None:
+        if "SessionData" in state.seen:
+            return "inactive" if info else None
+        newest = info.get("SessionStatus")
+    return _SESSION_STATUSES.get(newest) if isinstance(newest, str) else None
+
+
 def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
     """A contract ``session_start`` payload from SessionInfo + DriverList.
 
@@ -475,6 +576,7 @@ def shape_session_start(state: FeedState, source: str = DEFAULT_SOURCE) -> dict:
         else None,
         "started_at": format_utc(started) if started else None,
         "total_laps": _int_in(state.topic("LapCount").get("TotalLaps"), 1),
+        "status": session_status(state),
         "source": source,
         "drivers": drivers,
     }
@@ -492,6 +594,102 @@ def shape_track_status(state: FeedState, recorded_at: str | datetime) -> dict:
     if status is None:
         raise ShapeError(f"unknown TrackStatus code {code!r}")
     return {"recorded_at": format_utc(recorded_at), "status": status}
+
+
+# F1's race-control Flag values and their contract spelling. Seen in the
+# 2025-2026 captures: CLEAR, YELLOW, DOUBLE YELLOW, GREEN, RED, CHEQUERED,
+# BLUE, BLACK AND WHITE; BLACK and BLACK AND ORANGE are F1's other flags.
+_FLAGS = {
+    "GREEN": "green",
+    "YELLOW": "yellow",
+    "DOUBLE YELLOW": "double_yellow",
+    "CLEAR": "clear",
+    "RED": "red",
+    "CHEQUERED": "chequered",
+    "BLUE": "blue",
+    "BLACK AND WHITE": "black_and_white",
+    "BLACK": "black",
+    "BLACK AND ORANGE": "black_and_orange",
+}
+_FLAG_SCOPES = {"Track": "track", "Sector": "sector", "Driver": "driver"}
+
+
+def race_control_messages(payload: Any) -> list[dict]:
+    """The messages in a RaceControlMessages frame or snapshot, oldest
+    first. The snapshot sends a list, later frames {"12": {...}}."""
+    if not isinstance(payload, dict):
+        return []
+    messages = payload.get("Messages")
+    if isinstance(messages, list):
+        return [m for m in messages if isinstance(m, dict)]
+    if isinstance(messages, dict):
+        keyed = [
+            (int(k), v)
+            for k, v in messages.items()
+            if k.isdigit() and isinstance(v, dict)
+        ]
+        return [v for _, v in sorted(keyed, key=lambda kv: kv[0])]
+    return []
+
+
+def shape_race_control(message: dict) -> dict | None:
+    """A contract ``race_control`` payload for a Flag message; None for
+    anything else race control says (penalties, track limits, ...).
+    Raises ShapeError for a Flag message that can't be shaped."""
+    if message.get("Category") != "Flag":
+        return None
+    flag = _FLAGS.get(str(message.get("Flag", "")).upper())
+    scope = _FLAG_SCOPES.get(message.get("Scope"))
+    if flag is None or scope is None:
+        raise ShapeError(
+            f"unknown flag {message.get('Flag')!r} / scope {message.get('Scope')!r}"
+        )
+    try:
+        recorded_at = format_utc(message.get("Utc"))
+    except (TypeError, ValueError) as e:
+        raise ShapeError(f"race control time {message.get('Utc')!r}: {e}") from e
+    driver = _int_in(message.get("RacingNumber"), 0, 199) if scope == "driver" else None
+    if scope == "driver" and driver is None:
+        raise ShapeError(f"driver flag without a car number: {message!r}")
+    return {
+        "recorded_at": recorded_at,
+        "flag": flag,
+        "scope": scope,
+        "sector": _int_in(message.get("Sector"), 1, 40) if scope == "sector" else None,
+        "driver_number": driver,
+        "lap": _int_in(message.get("Lap"), 0),
+        "message": str(message.get("Message", ""))[:500],
+    }
+
+
+def _reading(value: Any, low: float, high: float) -> float | None:
+    """A weather number F1 sends as text ("11.6"), or None if unusable."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    return x if low <= x <= high else None
+
+
+def shape_weather(state: FeedState, recorded_at: str | datetime) -> dict:
+    """A contract ``weather`` payload from the merged WeatherData."""
+    w = state.topic("WeatherData")
+    if not w:
+        raise ShapeError("no WeatherData yet")
+    rain = w.get("Rainfall")
+    direction = _reading(w.get("WindDirection"), 0, 360)
+    return {
+        "recorded_at": format_utc(recorded_at),
+        "air_temp_c": _reading(w.get("AirTemp"), -50, 70),
+        "track_temp_c": _reading(w.get("TrackTemp"), -50, 90),
+        "humidity_pct": _reading(w.get("Humidity"), 0, 100),
+        "pressure_hpa": _reading(w.get("Pressure"), 500, 1100),
+        "rainfall": None
+        if rain is None
+        else str(rain) not in ("0", "False", "false", ""),
+        "wind_speed_ms": _reading(w.get("WindSpeed"), 0, 100),
+        "wind_direction_deg": None if direction is None else round(direction),
+    }
 
 
 def decode_z(payload: str) -> Any:

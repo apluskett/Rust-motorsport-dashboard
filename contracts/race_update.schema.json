@@ -4,10 +4,19 @@
   "title": "Ingestion to backend message",
   "description": "Wire format from the Python ingestion service to the Rust backend. See Project-Manual/DATA_CONTRACT.md.",
   "type": "object",
-  "required": ["v", "type", "seq", "sent_at", "payload"],
+  "required": [
+    "v",
+    "type",
+    "seq",
+    "sent_at",
+    "payload"
+  ],
   "additionalProperties": false,
   "properties": {
-    "v": { "type": "integer", "const": 1 },
+    "v": {
+      "type": "integer",
+      "const": 1
+    },
     "type": {
       "type": "string",
       "enum": [
@@ -15,71 +24,263 @@
         "timing_update",
         "track_status",
         "car_positions",
-        "heartbeat"
+        "heartbeat",
+        "race_control",
+        "weather",
+        "track_outline"
       ]
     },
-    "seq": { "type": "integer", "minimum": 1 },
-    "sent_at": { "type": "string", "format": "date-time" },
-    "payload": { "type": "object" }
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object"
+    }
   },
   "allOf": [
     {
-      "if": { "properties": { "type": { "const": "session_start" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/sessionStart" } } }
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session_start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/sessionStart"
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "type": { "const": "timing_update" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/timingUpdate" } } }
+      "if": {
+        "properties": {
+          "type": {
+            "const": "timing_update"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/timingUpdate"
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "type": { "const": "track_status" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/trackStatus" } } }
+      "if": {
+        "properties": {
+          "type": {
+            "const": "track_status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/trackStatus"
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "type": { "const": "car_positions" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/carPositions" } } }
+      "if": {
+        "properties": {
+          "type": {
+            "const": "car_positions"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/carPositions"
+          }
+        }
+      }
     },
     {
-      "if": { "properties": { "type": { "const": "heartbeat" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/heartbeat" } } }
+      "if": {
+        "properties": {
+          "type": {
+            "const": "heartbeat"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/heartbeat"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "race_control"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/raceControl"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "weather"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/weather"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "track_outline"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/trackOutline"
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "sessionStart": {
       "type": "object",
-      "required": ["season", "event_name", "session_type", "source", "drivers"],
+      "required": [
+        "season",
+        "event_name",
+        "session_type",
+        "source",
+        "drivers"
+      ],
       "additionalProperties": false,
       "properties": {
-        "season": { "type": "integer", "minimum": 1950, "maximum": 2100 },
-        "event_name": { "type": "string", "minLength": 1 },
+        "season": {
+          "type": "integer",
+          "minimum": 1950,
+          "maximum": 2100
+        },
+        "event_name": {
+          "type": "string",
+          "minLength": 1
+        },
         "session_type": {
           "type": "string",
-          "enum": ["FP1", "FP2", "FP3", "Q", "SQ", "R"]
+          "enum": [
+            "FP1",
+            "FP2",
+            "FP3",
+            "Q",
+            "SQ",
+            "R"
+          ]
         },
-        "circuit": { "type": ["string", "null"] },
-        "started_at": { "type": ["string", "null"], "format": "date-time" },
-        "total_laps": { "type": ["integer", "null"], "minimum": 1 },
-        "source": { "type": "string", "minLength": 1 },
+        "circuit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "total_laps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "status": {
+          "enum": [
+            "inactive",
+            "started",
+            "aborted",
+            "finished",
+            "finalised",
+            "ends",
+            null
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
         "drivers": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/driver" }
+          "items": {
+            "$ref": "#/$defs/driver"
+          }
         }
       }
     },
-
     "driver": {
       "type": "object",
-      "required": ["driver_number"],
+      "required": [
+        "driver_number"
+      ],
       "additionalProperties": false,
       "properties": {
-        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
-        "code": { "type": ["string", "null"], "maxLength": 5 },
-        "full_name": { "type": ["string", "null"] },
-        "team": { "type": ["string", "null"] }
+        "driver_number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 5
+        },
+        "full_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "team": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
-
     "timingUpdate": {
       "type": "object",
       "required": [
@@ -98,81 +299,398 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
-        "recorded_at": { "type": "string", "format": "date-time" },
-        "lap_number": { "type": ["integer", "null"], "minimum": 0 },
-        "position": { "type": ["integer", "null"], "minimum": 1, "maximum": 40 },
-        "sector": { "type": ["integer", "null"], "minimum": 1, "maximum": 3 },
-        "sector_time_ms": { "type": ["integer", "null"], "exclusiveMinimum": 0 },
-        "lap_time_ms": { "type": ["integer", "null"], "exclusiveMinimum": 0 },
-        "gap_to_leader_ms": { "type": ["integer", "null"] },
-        "compound": {
-          "type": ["string", "null"],
-          "enum": ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET", "UNKNOWN", null]
+        "driver_number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199
         },
-        "tyre_age_laps": { "type": ["integer", "null"], "minimum": 0 },
-        "pit_in": { "type": "boolean" },
-        "pit_out": { "type": "boolean" },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lap_number": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 40
+        },
+        "sector": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 3
+        },
+        "sector_time_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "lap_time_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "gap_to_leader_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compound": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "SOFT",
+            "MEDIUM",
+            "HARD",
+            "INTERMEDIATE",
+            "WET",
+            "UNKNOWN",
+            null
+          ]
+        },
+        "tyre_age_laps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "pit_in": {
+          "type": "boolean"
+        },
+        "pit_out": {
+          "type": "boolean"
+        },
         "retired": {
           "type": "boolean",
           "description": "Optional (added after v1): true once F1 marks the car Retired or Stopped. Absent means false."
         }
       }
     },
-
     "trackStatus": {
       "type": "object",
-      "required": ["recorded_at", "status"],
+      "required": [
+        "recorded_at",
+        "status"
+      ],
       "additionalProperties": false,
       "properties": {
-        "recorded_at": { "type": "string", "format": "date-time" },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
         "status": {
           "type": "string",
-          "enum": ["green", "yellow", "safety_car", "red", "vsc", "vsc_ending"]
+          "enum": [
+            "green",
+            "yellow",
+            "safety_car",
+            "red",
+            "vsc",
+            "vsc_ending"
+          ]
         }
       }
     },
-
     "carPositions": {
       "type": "object",
-      "required": ["samples"],
+      "required": [
+        "samples"
+      ],
       "additionalProperties": false,
       "properties": {
         "samples": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/positionSample" }
+          "items": {
+            "$ref": "#/$defs/positionSample"
+          }
         }
       }
     },
     "positionSample": {
       "type": "object",
-      "required": ["recorded_at", "cars"],
+      "required": [
+        "recorded_at",
+        "cars"
+      ],
       "additionalProperties": false,
       "properties": {
-        "recorded_at": { "type": "string", "format": "date-time" },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
         "cars": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/carPosition" }
+          "items": {
+            "$ref": "#/$defs/carPosition"
+          }
         }
       }
     },
     "carPosition": {
       "type": "object",
-      "required": ["driver_number", "x", "y", "on_track"],
+      "required": [
+        "driver_number",
+        "x",
+        "y",
+        "on_track"
+      ],
       "additionalProperties": false,
       "properties": {
-        "driver_number": { "type": "integer", "minimum": 0, "maximum": 199 },
-        "x": { "type": "integer" },
-        "y": { "type": "integer" },
-        "on_track": { "type": "boolean" }
+        "driver_number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 199
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "on_track": {
+          "type": "boolean"
+        }
       }
     },
     "heartbeat": {
       "type": "object",
       "additionalProperties": false,
       "properties": {}
+    },
+    "raceControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recorded_at",
+        "flag",
+        "scope",
+        "sector",
+        "driver_number",
+        "lap",
+        "message"
+      ],
+      "properties": {
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "flag": {
+          "type": "string",
+          "enum": [
+            "green",
+            "yellow",
+            "double_yellow",
+            "clear",
+            "red",
+            "chequered",
+            "blue",
+            "black_and_white",
+            "black",
+            "black_and_orange"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "track",
+            "sector",
+            "driver"
+          ]
+        },
+        "sector": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 40
+        },
+        "driver_number": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 199
+        },
+        "lap": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "weather": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recorded_at",
+        "air_temp_c",
+        "track_temp_c",
+        "humidity_pct",
+        "pressure_hpa",
+        "rainfall",
+        "wind_speed_ms",
+        "wind_direction_deg"
+      ],
+      "properties": {
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "air_temp_c": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": -50,
+          "maximum": 70
+        },
+        "track_temp_c": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": -50,
+          "maximum": 90
+        },
+        "humidity_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "pressure_hpa": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 500,
+          "maximum": 1100
+        },
+        "rainfall": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "wind_speed_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "wind_direction_deg": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 360
+        }
+      }
+    },
+    "trackOutline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "season",
+        "event_name",
+        "circuit",
+        "circuit_key",
+        "source",
+        "points"
+      ],
+      "properties": {
+        "season": {
+          "type": "integer",
+          "minimum": 1950,
+          "maximum": 2100
+        },
+        "event_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "circuit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circuit_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "points": {
+          "type": "array",
+          "minItems": 20,
+          "maxItems": 20000,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              {
+                "type": "integer",
+                "minimum": -1000000,
+                "maximum": 1000000
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": false
+          }
+        },
+        "lap_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 10000,
+          "maximum": 600000
+        }
+      }
     }
   }
 }

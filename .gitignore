@@ -58,3 +58,9 @@ hello_test/
 # Raw F1 feed captures (large; replay data, not source)
 ingestion/captures/
 captures/
+
+# Personal running to-do list; not shared.
+TODO.md
+
+# Snapshot data lake when the backend runs locally (DATA_LAKE_DIR default).
+datalake/

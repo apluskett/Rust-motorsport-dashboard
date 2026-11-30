@@ -52,6 +52,11 @@ POLL_S = 0.05
 MAX_POSITION_SAMPLES = 40
 
 
+# How long a session change waits for the old session's queued updates to
+# be sent under it (see set_session).
+SESSION_DRAIN_S = 10.0
+
+
 class LinkClosed(Exception):
     """The connection ended; the worker reconnects."""
 
@@ -83,6 +88,18 @@ class BackendLink:
         # part-way through the old list starts over.
         self._track: list[dict] = []
         self._track_epoch = 0
+        # Race-control flags this session, oldest first; resent on every
+        # connection like _track (the backend drops repeats).
+        self._race_control: list[dict] = []
+        # The newest weather reading, and its version (sent when it changes).
+        self._weather: dict | None = None
+        self._weather_version = 0
+        # The circuit's outline for the track map (track_outline.py), and its
+        # version. Sent after every session_start, since a new session or a
+        # new connection starts the backend's race afresh. Kept across
+        # sessions of the same event: it's the same circuit.
+        self._track_outline: dict | None = None
+        self._outline_version = 0
         # Car position samples not yet sent, oldest first (see module doc).
         self._positions: list[dict] = []
         self._inflight: dict | None = None  # a timing payload sent but not answered
@@ -95,20 +112,48 @@ class BackendLink:
 
     def set_session(self, payload: dict) -> None:
         """The current session. Sent first on every connection, and right away
-        on the current one when it changes."""
+        on the current one when it changes.
+
+        A *different* session first waits (up to SESSION_DRAIN_S, and only
+        while connected) for the updates already queued to be sent: they
+        belong to the old session, and the worker sends every update under
+        whichever session is current when it gets to it. Live, sessions are
+        an hour apart and the queue is empty; a replay at --speed 0 moved
+        straight from qualifying to the race, and qualifying's timing went
+        out under the race's session_start.
+        """
         key = (
             payload.get("season"),
             payload.get("event_name"),
             payload.get("session_type"),
         )
         with self._lock:
+            changing = self._session_key is not None and key != self._session_key
+        if changing and self.connected.is_set():
+            deadline = time.monotonic() + SESSION_DRAIN_S
+            while (
+                self.pending()
+                and self.connected.is_set()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            if self.pending():
+                logger.warning(
+                    f"Session changed with {self.pending()} updates of the old one unsent"
+                )
+        with self._lock:
             if self._session_key is not None and key != self._session_key:
                 # A different session: the old flag history doesn't apply.
                 # (Not on the first session: F1 sends TrackStatus before the
                 # driver list, so statuses from before it are this session's.)
                 self._track = []
+                self._race_control = []
+                self._weather = None
                 self._track_epoch += 1
                 self._positions = []
+                if key[:2] != self._session_key[:2]:
+                    # Another event: another circuit.
+                    self._track_outline = None
             self._session_key = key
             self._session = payload
             self._session_version += 1
@@ -118,6 +163,25 @@ class BackendLink:
         doc. One that arrives before the session is held until it starts."""
         with self._lock:
             self._track.append(payload)
+
+    def submit_race_control(self, payload: dict) -> None:
+        """A race-control flag. Kept for the session and resent on every
+        connection; never dropped."""
+        with self._lock:
+            self._race_control.append(payload)
+
+    def set_weather(self, payload: dict) -> None:
+        """The newest weather reading; only the latest is kept."""
+        with self._lock:
+            self._weather = payload
+            self._weather_version += 1
+
+    def set_track_outline(self, payload: dict) -> None:
+        """The circuit's outline. Any thread (it's looked up off the feed's
+        thread); goes out after the current session_start."""
+        with self._lock:
+            self._track_outline = payload
+            self._outline_version += 1
 
     def submit_positions(self, payload: dict) -> None:
         """Car position samples, sent with the next car_positions message."""
@@ -199,6 +263,8 @@ class BackendLink:
             seq = 0
             sent_version = None
             track_epoch, track_sent = None, 0
+            race_control_sent, weather_sent = 0, None
+            outline_sent: tuple[int, int] | None = None
             last_sent = time.monotonic()
 
             def send(kind: str, payload: dict) -> None:
@@ -219,10 +285,25 @@ class BackendLink:
                     with self._lock:
                         if self._track_epoch != track_epoch:
                             track_epoch, track_sent = self._track_epoch, 0
+                            race_control_sent, weather_sent = 0, None
                         unsent = self._track[track_sent:]
+                        flags = self._race_control[race_control_sent:]
+                        weather, weather_version = self._weather, self._weather_version
                     for status in unsent:
                         send("track_status", status)
                         track_sent += 1
+                    for flag in flags:
+                        send("race_control", flag)
+                        race_control_sent += 1
+                    if weather is not None and weather_version != weather_sent:
+                        send("weather", weather)
+                        weather_sent = weather_version
+                    with self._lock:
+                        outline = self._track_outline
+                        outline_at = (sent_version, self._outline_version)
+                    if outline is not None and outline_at != outline_sent:
+                        send("track_outline", outline)
+                        outline_sent = outline_at
 
                     with self._lock:
                         samples, self._positions = self._positions, []

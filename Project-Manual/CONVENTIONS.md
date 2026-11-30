@@ -153,6 +153,53 @@ _flag, data = receive_response(sock)   # flag ignored on purpose
 
 ---
 
+## Running the Tests
+
+| What | Where | Command | Needs |
+|---|---|---|---|
+| Unit tests | `backend/`, `frontend/` | `cargo test` | nothing |
+| Ingestion tests | `ingestion/` | `uv run pytest` | nothing |
+| Contract checks | `ingestion/` | `uv run python ../contracts/validate_contract.py` | nothing |
+| Backend integration tests | `backend/` | `cargo test integration -- --ignored` | `DATABASE_URL` to a Postgres the tests can create databases in (each test gets its own) |
+| Prediction backtest | `backend/` | `BACKTEST_FILES=... cargo test --release backtest -- --ignored --nocapture` | race files from `replay.py export` |
+| Fault-injection harness | `testing/` | see `testing/README.md` | a throwaway backend |
+| Malformed models | `backend/` | `ADVERSARIAL_MODELS=../testing/out/models cargo test adversarial_models -- --ignored --nocapture` | `testing/harness/models.py` run once |
+
+`cargo test` stays database-free on purpose: anything needing Postgres,
+race files or a running stack is `#[ignore]`d and says what it needs.
+
+---
+
+## Database Migrations
+
+The backend applies `migrations/` itself at startup (`sqlx::migrate!` in
+`backend/src/main.rs`). sqlx keeps a `_sqlx_migrations` table: an empty
+database gets every file, an up-to-date one runs nothing, and a new file
+runs just that file and keeps the data. Postgres no longer runs anything
+from `/docker-entrypoint-initdb.d`.
+
+1. **Never edit a migration that has run anywhere.** sqlx checksums each
+   file, and the backend refuses to start if an applied one has changed.
+   Add a new file instead.
+2. **Number in order, no duplicates** (`0002_add_x.sql`, `0003_...`). If
+   two branches both add `0004`, whoever merges second renumbers theirs.
+3. **After a schema change the code queries, run `cargo sqlx prepare`**
+   (in `backend/`, with Postgres up) and commit `backend/.sqlx`. The
+   Docker build compiles against that cache (`SQLX_OFFLINE=true`) and
+   fails without it.
+4. **There is no undo.** A wrong migration is fixed by another migration,
+   so review them like code.
+
+What to expect: a bad migration stops the backend on purpose, its
+healthcheck fails, and nothing downstream starts. Running the backend
+from your laptop migrates whatever `DATABASE_URL` points at, so check it
+before you `cargo run`. A database built the old way (by the Postgres
+entrypoint) has no `_sqlx_migrations` table, so sqlx would try `0001`
+again and fail on the existing tables: wipe it once
+(`compose down -v`).
+
+---
+
 ## Feature Tiers (so we don't over-promise)
 
 - **Core (must ship):** live ingestion + validation, Monte Carlo

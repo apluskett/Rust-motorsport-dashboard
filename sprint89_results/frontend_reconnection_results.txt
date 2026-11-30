@@ -1,0 +1,16 @@
+SPRINT 9 - FRONTEND AND RECONNECTION TEST
+
+Frontend:
+- Rust unit tests: 52 passed, 0 failed.
+- Dashboard HTTP request: 200.
+- Live race data appeared without refreshing.
+
+Recovery:
+- Backend restarted successfully.
+- Backend health returned OK.
+- Existing browser page received new race updates after restart.
+- Automatic recovery during an active replay: not yet tested.
+
+Known issue:
+- BUG-001: Las Vegas track map is incorrect/broken.
+- Retest after Alex's PR #38 is integrated.
