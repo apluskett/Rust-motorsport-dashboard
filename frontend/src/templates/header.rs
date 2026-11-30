@@ -145,6 +145,9 @@ fn settings_panel(view: &DashboardView) -> Markup {
                     p.hint #historic-status aria-live="polite" {}
                 }
             }
+
+            // From frontend/Cargo.toml, so it can't drift from the build.
+            p.hint.version { "Version " (env!("CARGO_PKG_VERSION")) }
         }
     }
 }

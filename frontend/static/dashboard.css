@@ -379,6 +379,8 @@ body {
   border: 1px solid var(--panel-border); border-radius: 3px; padding: 4px; font: inherit; }
 .settings-panel .hint { margin: 0; color: var(--muted); font-size: 12px; }
 .settings-panel code { font-size: 11px; }
+.settings-panel .version { border-top: 1px solid var(--panel-border); padding-top: 8px;
+  font-size: 11px; text-align: right; }
 
 /* --- Historic mode: impossible to mistake for live --- */
 .dashboard.historic { grid-template-rows: auto auto minmax(0, 1fr) auto;

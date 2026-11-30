@@ -108,7 +108,7 @@ pub fn router(live: Live, capture: Capture, historic: Historic) -> Router {
         )
         .with_state(capture);
     router
-        .with_state(live)
+        .with_state(Web { live, historic })
         .merge(snapshots)
         .nest_service("/static", ServeDir::new(static_dir()))
 }
@@ -123,12 +123,6 @@ pub fn router(live: Live, capture: Capture, historic: Historic) -> Router {
 fn static_dir() -> String {
     std::env::var("STATIC_DIR")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/static").to_string())
-        .with_state(Web { live, historic })
-        .merge(snapshots)
-        .nest_service(
-            "/static",
-            ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")),
-        )
 }
 
 /// The whole frontend app on a local port, against a stub backend: what a
