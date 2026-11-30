@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 
-// A dashboard update with its sequence number.
+// A backend record (its JSON, rendered per browser when sent) with its
+// sequence number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub seq: u64,
-    pub html: String,
+    pub body: String,
 }
 
 // Result of requesting missed updates.
@@ -33,10 +34,10 @@ impl ReplayBuffer {
     }
 
     // Add an update and assign its sequence number.
-    pub fn push(&mut self, html: String) -> Update {
+    pub fn push(&mut self, body: String) -> Update {
         let update = Update {
             seq: self.next_seq,
-            html,
+            body,
         };
 
         self.next_seq += 1;
@@ -51,10 +52,10 @@ impl ReplayBuffer {
 
     // Return updates newer than the client's last sequence number.
     pub fn since(&self, last_seen: u64) -> Replay {
-        if let Some(oldest) = self.updates.front() {
-            if last_seen < oldest.seq.saturating_sub(1) {
-                return Replay::TooOld;
-            }
+        if let Some(oldest) = self.updates.front()
+            && last_seen < oldest.seq.saturating_sub(1)
+        {
+            return Replay::TooOld;
         }
 
         Replay::Messages(
@@ -134,6 +135,6 @@ mod tests {
         let latest = buffer.latest().unwrap();
 
         assert_eq!(latest.seq, 2);
-        assert_eq!(latest.html, "Second");
+        assert_eq!(latest.body, "Second");
     }
 }

@@ -1,5 +1,6 @@
+pub mod feed;
 pub mod handler;
 pub mod live;
 pub mod plausibility;
 pub mod state;
-mod validation;
+pub mod validation;

@@ -10,10 +10,11 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+/// Where a corner is. The outline files also give its number and letter;
+/// the map doesn't label corners (only cars), so they aren't read, but the
+/// corners still count toward the map's bounds so the view doesn't change.
 #[derive(Debug, Deserialize)]
 pub struct Corner {
-    pub number: u32,
-    pub letter: String,
     pub x: f64,
     pub y: f64,
 }
@@ -37,6 +38,10 @@ pub struct TrackOutline {
     pub corners: Vec<Corner>,
     /// Degrees the outline was rotated from F1's raw coordinates.
     pub rotation_deg: f64,
+    /// How long the lap the outline was taken from took, when known
+    /// (`track_outline`'s `lap_ms`): paces cars with no position feed
+    /// before they've set a lap time.
+    pub reference_lap_s: Option<f64>,
     /// `cumulative[i]` is the distance from the line to `points[i]`. One
     /// extra entry at the end is the full lap length, including the
     /// closing segment back to the line.
@@ -71,16 +76,29 @@ impl TrackOutline {
     pub fn from_json(json: &str) -> Result<Self, String> {
         let file: OutlineFile =
             serde_json::from_str(json).map_err(|e| format!("bad track outline: {e}"))?;
-        if file.points.len() < 3 {
+        let mut outline = Self::from_points(file.circuit, file.points, file.rotation_deg)?;
+        outline.corners = file.corners;
+        Ok(outline)
+    }
+
+    /// An outline from points already on the outline's axes (rotated by
+    /// `rotation_deg`, y flipped), starting at the start/finish line. No
+    /// corners: `track_builder` makes these from the position feed.
+    pub fn from_points(
+        circuit: String,
+        points: Vec<[f64; 2]>,
+        rotation_deg: f64,
+    ) -> Result<Self, String> {
+        if points.len() < 3 {
             return Err("track outline needs at least 3 points".into());
         }
 
-        let mut cumulative = Vec::with_capacity(file.points.len() + 1);
+        let mut cumulative = Vec::with_capacity(points.len() + 1);
         let mut total = 0.0;
         cumulative.push(0.0);
-        for i in 1..=file.points.len() {
+        for i in 1..=points.len() {
             // The last step wraps round to close the loop.
-            total += distance(file.points[i - 1], file.points[i % file.points.len()]);
+            total += distance(points[i - 1], points[i % points.len()]);
             cumulative.push(total);
         }
         if total <= 0.0 {
@@ -88,10 +106,11 @@ impl TrackOutline {
         }
 
         Ok(Self {
-            circuit: file.circuit,
-            points: file.points,
-            corners: file.corners,
-            rotation_deg: file.rotation_deg,
+            circuit,
+            points,
+            corners: Vec::new(),
+            rotation_deg,
+            reference_lap_s: None,
             cumulative,
         })
     }
@@ -128,8 +147,7 @@ impl TrackOutline {
     /// it) on the outline's axes: the same rotation build_track_outline.py
     /// applied (`[x, y] @ [[cos, sin], [-sin, cos]]`), then y flipped for SVG.
     pub fn feed_point(&self, x: f64, y: f64) -> [f64; 2] {
-        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
-        [x * cos - y * sin, -(x * sin + y * cos)]
+        feed_to_outline(self.rotation_deg, x, y)
     }
 
     /// SVG path data for the closed circuit.
@@ -169,10 +187,6 @@ impl TrackOutline {
     }
 }
 
-fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (b[0] - a[0]).hypot(b[1] - a[1])
-}
-
 /// Autódromo José Carlos Pace (Interlagos), São Paulo GP.
 pub fn interlagos() -> &'static TrackOutline {
     static TRACK: LazyLock<TrackOutline> = LazyLock::new(|| {
@@ -180,6 +194,51 @@ pub fn interlagos() -> &'static TrackOutline {
             .expect("committed Interlagos outline is valid")
     });
     &TRACK
+}
+
+/// Las Vegas Strip Circuit, Las Vegas GP.
+pub fn las_vegas() -> &'static TrackOutline {
+    static TRACK: LazyLock<TrackOutline> = LazyLock::new(|| {
+        TrackOutline::from_json(include_str!("../static/tracks/las-vegas.json"))
+            .expect("committed Las Vegas outline is valid")
+    });
+    &TRACK
+}
+
+/// Outlines we have, and words that pick each out of the session's
+/// event name ("São Paulo Grand Prix"). Add a circuit by building its
+/// outline with `scripts/build_track_outline.py` and adding a line here.
+type Outline = fn() -> &'static TrackOutline;
+
+const OUTLINES: &[(&[&str], Outline)] = &[
+    (&["são paulo", "sao paulo", "brazil"], interlagos),
+    (&["las vegas"], las_vegas),
+];
+
+/// The committed outline for an event, if there is one.
+pub fn committed_for_event(event_name: &str) -> Option<&'static TrackOutline> {
+    let name = event_name.to_lowercase();
+    OUTLINES
+        .iter()
+        .find(|(words, _)| words.iter().any(|w| name.contains(w)))
+        .map(|(_, outline)| outline())
+}
+
+/// The outline for an event: the committed one, else the one
+/// `track_builder` learned from this session's position feed. `None`
+/// until a car has driven a full lap: no map beats the wrong one.
+pub fn for_event(event_name: &str) -> Option<&'static TrackOutline> {
+    committed_for_event(event_name).or_else(|| crate::track_builder::learned(event_name))
+}
+
+/// `TrackOutline::feed_point` for an outline rotated by `rotation_deg`.
+pub(crate) fn feed_to_outline(rotation_deg: f64, x: f64, y: f64) -> [f64; 2] {
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    [x * cos - y * sin, -(x * sin + y * cos)]
+}
+
+pub(crate) fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
 #[cfg(test)]
@@ -263,6 +322,19 @@ mod tests {
         t.rotation_deg = 90.0;
         let [x, y] = t.feed_point(10.0, 0.0);
         assert!(x.abs() < 1e-9 && (y + 10.0).abs() < 1e-9, "{x} {y}");
+    }
+
+    #[test]
+    fn events_pick_their_outline_and_unknown_circuits_get_none() {
+        assert!(std::ptr::eq(
+            for_event("São Paulo Grand Prix").unwrap(),
+            interlagos()
+        ));
+        assert!(std::ptr::eq(
+            for_event("SAO PAULO GRAND PRIX").unwrap(),
+            interlagos()
+        ));
+        assert!(committed_for_event("Monaco Grand Prix").is_none());
     }
 
     #[test]

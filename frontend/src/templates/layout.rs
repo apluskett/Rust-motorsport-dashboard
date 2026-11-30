@@ -13,6 +13,14 @@ const STYLE: &str = include_str!("../../static/dashboard.css");
 
 // Sprint 6: Track WebSocket updates and catch up after reconnecting.
 const WS_RESUME_JS: &str = r#"
+// The car this viewer chose in the driver menu (SETTINGS_JS), or null.
+function chosenCar() {
+    try {
+        const n = Number(localStorage.getItem("focus"));
+        return Number.isInteger(n) && n > 0 ? n : null;
+    } catch (e) { return null; }
+}
+
 (function () {
     // Last dashboard update successfully received by this page.
     let lastSeq = 0;
@@ -46,7 +54,8 @@ const WS_RESUME_JS: &str = r#"
         event.detail.socketWrapper.send(
             JSON.stringify({
                 type: "resume",
-                last_seq: lastSeq
+                last_seq: lastSeq,
+                focus: chosenCar()
             })
         );
     });
@@ -84,7 +93,8 @@ const WS_RESUME_JS: &str = r#"
                 event.detail.socketWrapper.send(
                     JSON.stringify({
                         type: "resume",
-                        last_seq: lastSeq
+                        last_seq: lastSeq,
+                        focus: chosenCar()
                     })
                 );
             }
@@ -136,8 +146,10 @@ const WS_RESUME_JS: &str = r#"
 /// only ever speed the clock up or slow it down, within limits; it never
 /// runs backwards.
 ///
-/// Cars placed by gap (no position feed) glide to each new place over
-/// about the time since the last update. Cars missing from an update
+/// Cars placed from timing (no position feed) come with a trail too, made
+/// up by the bridge along the track on the race clock, so they play back
+/// the same way. Cars with no trail at all (placed by gap) glide to each
+/// new place over about the time since the last update. Cars missing from an update
 /// (retired, off track) are removed; new ones appear where they first are.
 const CAR_MAP_JS: &str = r#"
 (function () {
@@ -372,11 +384,27 @@ const CAR_MAP_JS: &str = r#"
         requestAnimationFrame(frame);
     }
 
+    // The map is drawn once, with the page. When the live session is at a
+    // different circuit (a new session started), reload: the server draws
+    // the page with the circuit it is getting data for. At most once every
+    // 10 s, so a mismatch the reload can't fix doesn't loop.
+    function wrongCircuit(feed) {
+        const map = document.getElementById("track-map");
+        if (!map || (feed.dataset.circuit || "") === (map.dataset.circuit || "")) return false;
+        let last = 0;
+        try { last = Number(sessionStorage.getItem("map-reload")) || 0; } catch (e) {}
+        if (Date.now() - last < 10000) return false;
+        try { sessionStorage.setItem("map-reload", String(Date.now())); } catch (e) {}
+        location.reload();
+        return true;
+    }
+
     // Each live update swaps in a new #car-feed element.
     function read() {
         const feed = document.getElementById("car-feed");
         if (!feed || feed === lastFeed) return;
         lastFeed = feed;
+        if (wrongCircuit(feed)) return;
         try {
             apply(JSON.parse(feed.dataset.cars || "[]"));
         } catch (error) {
@@ -395,6 +423,147 @@ const CAR_MAP_JS: &str = r#"
 })();
 "#;
 
+// Before first paint, so the page never flashes the wrong theme: the saved
+// choice, else the system's.
+const THEME_BOOT_JS: &str = r#"
+(function () {
+    let saved = "system";
+    try { saved = localStorage.getItem("theme") || "system"; } catch (e) {}
+    const light = saved === "light" ||
+        (saved === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+})();
+"#;
+
+// The settings menu (templates/header.rs): open/close, theme, and the
+// live / historic switch with its file upload.
+const SETTINGS_JS: &str = r#"
+(function () {
+    function savedTheme() {
+        try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; }
+    }
+    function applyTheme(choice) {
+        const light = choice === "light" ||
+            (choice === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+    }
+    matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+        if (savedTheme() === "system") applyTheme("system");
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+        const toggle = document.getElementById("settings-toggle");
+        const panel = document.getElementById("settings-panel");
+        if (!toggle || !panel) return;
+
+        function open(yes) {
+            panel.hidden = !yes;
+            toggle.setAttribute("aria-expanded", yes ? "true" : "false");
+        }
+        toggle.addEventListener("click", () => open(panel.hidden));
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") open(false); });
+        document.addEventListener("click", (e) => {
+            if (!panel.hidden && !panel.contains(e.target) && e.target !== toggle) open(false);
+        });
+
+        const theme = savedTheme();
+        panel.querySelectorAll('input[name="theme"]').forEach((input) => {
+            input.checked = input.value === theme;
+            input.addEventListener("change", () => {
+                try { localStorage.setItem("theme", input.value); } catch (e) {}
+                applyTheme(input.value);
+            });
+        });
+
+        const load = document.getElementById("historic-load");
+        const onHistoricPage = new URLSearchParams(location.search).has("replay");
+        panel.querySelectorAll('input[name="mode"]').forEach((input) => {
+            input.addEventListener("change", () => {
+                if (input.value === "live") {
+                    if (onHistoricPage) location.href = "/";
+                    load.hidden = true;
+                } else {
+                    load.hidden = false;
+                }
+            });
+        });
+
+        // --- Driver menu: this viewer's car. -----------------------------
+        // The options come from the hidden #focus-roster each update
+        // brings; the menu itself is never resent, so it stays open while
+        // updates arrive. The choice goes to the server on the page's
+        // socket, which then renders this page around that car.
+        const select = document.getElementById("focus-select");
+        let socket = null;
+        let shownRoster = "";
+        document.body.addEventListener("htmx:wsOpen", (e) => {
+            socket = e.detail.socketWrapper;
+            // The live socket sends the car with its resume message; a
+            // replay socket has no resume, so tell it here.
+            if (e.detail.elt?.getAttribute("ws-" + "connect") !== "/ws") {
+                socket.send(JSON.stringify({ type: "focus", driver: chosenCar() }));
+            }
+        });
+        function syncMenu() {
+            const roster = document.getElementById("focus-roster");
+            if (!roster || !select) return;
+            const json = roster.dataset.roster || "[]";
+            if (json !== shownRoster && document.activeElement !== select) {
+                shownRoster = json;
+                let cars = [];
+                try { cars = JSON.parse(json); } catch (e) {}
+                const keep = select.options[0];
+                select.replaceChildren(keep);
+                for (const car of cars) {
+                    const option = document.createElement("option");
+                    option.value = String(car.number);
+                    option.textContent = car.code + "  #" + car.number;
+                    select.appendChild(option);
+                }
+            }
+            const shown = roster.dataset.focus || "";
+            if (document.activeElement !== select && select.value !== shown) select.value = shown;
+        }
+        new MutationObserver(syncMenu).observe(document.querySelector(".top-bar"), {
+            childList: true, subtree: true, attributes: true
+        });
+        syncMenu();
+        select.addEventListener("change", () => {
+            const n = Number(select.value);
+            try {
+                if (n > 0) localStorage.setItem("focus", String(n));
+                else localStorage.removeItem("focus");
+            } catch (e) {}
+            if (socket) socket.send(JSON.stringify({ type: "focus", driver: n > 0 ? n : null }));
+            select.blur();
+        });
+
+        const status = document.getElementById("historic-status");
+        document.getElementById("historic-start").addEventListener("click", async () => {
+            const file = document.getElementById("historic-file").files[0];
+            if (!file) { status.textContent = "Choose a file first."; return; }
+            const speed = document.getElementById("historic-speed").value;
+            status.textContent = "Uploading " + file.name + "…";
+            try {
+                const reply = await fetch("/historic?speed=" + encodeURIComponent(speed), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream" },
+                    body: file
+                });
+                const data = await reply.json().catch(() => ({}));
+                if (!reply.ok) {
+                    status.textContent = "Not loaded: " + (data.error || reply.statusText);
+                    return;
+                }
+                location.href = "/?replay=" + data.id;
+            } catch (error) {
+                status.textContent = "Not loaded: " + error;
+            }
+        });
+    });
+})();
+"#;
+
 /// The full dashboard page.
 pub fn dashboard_page(view: &DashboardView) -> Markup {
     html! {
@@ -403,17 +572,23 @@ pub fn dashboard_page(view: &DashboardView) -> Markup {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (view.team_name) " — Strategy Dashboard" }
+                title {
+                    @if view.historic.is_some() { "HISTORIC · " }
+                    (view.team_name) " — Strategy Dashboard"
+                }
+                script { (PreEscaped(THEME_BOOT_JS)) }
                 style { (PreEscaped(STYLE)) }
                 script src=(HTMX_JS) {}
                 script src=(HTMX_WS_JS) {}
                 // Sprint 6: Enable WebSocket reconnection and backlog replay.
                 script { (PreEscaped(WS_RESUME_JS)) }
                 script { (PreEscaped(CAR_MAP_JS)) }
+                script { (PreEscaped(SETTINGS_JS)) }
             }
             // With no ws_url the page is static and makes no connection.
             body hx-ext="ws" ws-connect=[view.ws_url.as_deref()] {
-                div.dashboard {
+                div.dashboard.historic[view.historic.is_some()] {
+                    (header::historic_banner(view))
                     (header::header(view))
                     main.body {
                         (panels::timing_tower(view))

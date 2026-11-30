@@ -40,8 +40,10 @@ pub fn race_info_update(view: &DashboardView) -> Markup {
     PreEscaped(
         [
             header::lap(view),
-            header::tyres(view),
             header::session(view),
+            header::weather(view),
+            header::flag_state(view),
+            header::roster(view),
             panels::timing_tower(view),
             panels::sector_times(view),
         ]
@@ -154,14 +156,16 @@ mod tests {
             "predictions",
             "car-feed",
             "lap",
-            "tyre-deg",
             "session",
+            "weather",
+            "flag-state",
+            "focus-roster",
             "timing-tower",
             "sector-times",
         ] {
             assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
         }
-        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 9);
+        assert_eq!(html.matches("hx-swap-oob=\"true\"").count(), 11);
     }
 
     // Check the header stats carry the new lap, not the page-load one
@@ -174,7 +178,7 @@ mod tests {
         let html = race_info_update(&view).into_string();
 
         assert!(html.contains("13 / 71"));
-        assert!(html.contains("<div hx-swap-oob=\"true\" class=\"stat-value\" id=\"lap\""));
+        assert!(html.contains("<span hx-swap-oob=\"true\" class=\"map-lap\" id=\"lap\""));
         assert!(html.contains("<aside hx-swap-oob=\"true\""));
     }
 }

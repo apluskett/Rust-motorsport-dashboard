@@ -86,7 +86,15 @@ fn same_readings(previous: &DriverLive, update: &RaceState) -> bool {
 /// `previous` is the car's stored state. A car with no stored timestamp has
 /// never reported, so there is nothing to compare against and the update is
 /// accepted; call this before applying the update, not after.
-pub fn check(previous: &DriverLive, update: &RaceState) -> Result<Verdict, Implausible> {
+///
+/// `order_settled` is `LiveRace::order_settled` for this update: whether
+/// the session is a race with no recent neutralisation or pit stop. Only
+/// then is a big change of place within a lap judged at all.
+pub fn check(
+    previous: &DriverLive,
+    update: &RaceState,
+    order_settled: bool,
+) -> Result<Verdict, Implausible> {
     if previous.recorded_at.is_empty() {
         return Ok(Verdict::Fresh);
     }
@@ -116,15 +124,27 @@ pub fn check(previous: &DriverLive, update: &RaceState) -> Result<Verdict, Impla
         return Err(Implausible::LapWentBackwards { from, to });
     }
 
-    // A pit entry or exit legitimately moves a car most of the field, and
-    // so does crossing the line onto a new lap. Only a jump with neither
-    // explanation is impossible.
+    // Real races move cars many places within a lap: a pit entry or exit,
+    // the cars around a stop, a safety car or VSC (Qatar 2026: P8 to P1 as
+    // the seven cars ahead pitted), the opening lap, a retirement. Crossing
+    // the line reshuffles too. Only a jump with none of those to explain it
+    // is judged. With a lap number missing on either side we can't tell
+    // whether a lap was crossed: F1 sends none before a car's first
+    // crossing. A spin under green is still judged, and wrongly rejected
+    // until the car next crosses the line; telling that from a glitch
+    // needs more than this check has.
     let pitting = update.pit_in || update.pit_out || previous.pit_in || previous.pit_out;
-    let same_lap = previous.lap_number == update.lap_number;
+    let retired = update.retired || previous.retired;
+    let same_later_lap = matches!(
+        (previous.lap_number, update.lap_number),
+        (Some(from), Some(to)) if from == to && to >= 2
+    );
 
     if let (Some(from), Some(to)) = (previous.position, update.position)
+        && order_settled
         && !pitting
-        && same_lap
+        && !retired
+        && same_later_lap
         && from.abs_diff(to) > MAX_POSITION_JUMP
     {
         return Err(Implausible::PositionJump {
@@ -220,25 +240,25 @@ mod tests {
 
     #[test]
     fn a_car_with_no_history_is_accepted() {
-        let verdict = check(&DriverLive::default(), &update(4, 32, T1));
+        let verdict = check(&DriverLive::default(), &update(4, 32, T1), true);
         assert_eq!(verdict, Ok(Verdict::Fresh));
     }
 
     #[test]
     fn a_normal_update_is_fresh() {
-        let verdict = check(&stored(4, 32, T1), &update(3, 33, T2));
+        let verdict = check(&stored(4, 32, T1), &update(3, 33, T2), true);
         assert_eq!(verdict, Ok(Verdict::Fresh));
     }
 
     #[test]
     fn the_same_sample_repeated_is_a_duplicate() {
-        let verdict = check(&stored(4, 32, T1), &update(4, 32, T1));
+        let verdict = check(&stored(4, 32, T1), &update(4, 32, T1), true);
         assert_eq!(verdict, Ok(Verdict::Duplicate));
     }
 
     #[test]
     fn an_older_update_is_rejected() {
-        let verdict = check(&stored(4, 32, T2), &update(4, 32, T1));
+        let verdict = check(&stored(4, 32, T2), &update(4, 32, T1), true);
         assert!(matches!(
             verdict,
             Err(Implausible::TimestampWentBackwards { .. })
@@ -247,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_lap_count_cannot_fall() {
-        let verdict = check(&stored(4, 32, T1), &update(4, 20, T2));
+        let verdict = check(&stored(4, 32, T1), &update(4, 20, T2), true);
         assert_eq!(
             verdict,
             Err(Implausible::LapWentBackwards { from: 32, to: 20 })
@@ -256,13 +276,13 @@ mod tests {
 
     #[test]
     fn a_large_jump_on_the_same_lap_is_rejected() {
-        let verdict = check(&stored(2, 32, T1), &update(19, 32, T2));
+        let verdict = check(&stored(2, 32, T1), &update(19, 32, T2), true);
         assert!(matches!(verdict, Err(Implausible::PositionJump { .. })));
     }
 
     #[test]
     fn a_small_jump_on_the_same_lap_is_allowed() {
-        let verdict = check(&stored(2, 32, T1), &update(6, 32, T2));
+        let verdict = check(&stored(2, 32, T1), &update(6, 32, T2), true);
         assert_eq!(verdict, Ok(Verdict::Fresh));
     }
 
@@ -271,20 +291,71 @@ mod tests {
         let mut pitting = update(19, 32, T2);
         pitting.pit_in = true;
 
-        assert_eq!(check(&stored(2, 32, T1), &pitting), Ok(Verdict::Fresh));
+        assert_eq!(
+            check(&stored(2, 32, T1), &pitting, true),
+            Ok(Verdict::Fresh)
+        );
     }
 
     #[test]
     fn a_jump_across_a_new_lap_is_allowed() {
         // Gaps and places settle as the field crosses the line; a big
         // change there is ordinary, not an injected fault.
-        let verdict = check(&stored(2, 32, T1), &update(19, 33, T2));
+        let verdict = check(&stored(2, 32, T1), &update(19, 33, T2), true);
+        assert_eq!(verdict, Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_with_no_lap_numbers_is_allowed() {
+        // The start of a race: no car has crossed the line yet, so neither
+        // update carries a lap number, and a car can drop through the field
+        // (car 55 in the 2026 Las Vegas replay).
+        let mut before = stored(2, 0, T1);
+        before.lap_number = None;
+        let mut after = update(19, 0, T2);
+        after.lap_number = None;
+
+        assert_eq!(check(&before, &after, true), Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_with_one_lap_number_missing_is_allowed() {
+        let mut after = update(19, 0, T2);
+        after.lap_number = None;
+
+        assert_eq!(check(&stored(2, 32, T1), &after, true), Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_is_not_judged_while_the_order_is_unsettled() {
+        // A race just after a stop or a safety car, or any practice or
+        // qualifying session.
+        let verdict = check(&stored(2, 32, T1), &update(19, 32, T2), false);
+        assert_eq!(verdict, Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_retired_car_may_drop_through_the_field() {
+        let mut out = update(19, 32, T2);
+        out.retired = true;
+
+        assert_eq!(check(&stored(2, 32, T1), &out, true), Ok(Verdict::Fresh));
+    }
+
+    #[test]
+    fn a_jump_on_the_opening_laps_is_allowed() {
+        // Laps completed 1: the crossing out of lap 1 and the lap after it.
+        let verdict = check(&stored(2, 1, T1), &update(19, 1, T2), true);
         assert_eq!(verdict, Ok(Verdict::Fresh));
     }
 
     #[test]
     fn an_unreadable_timestamp_does_not_block_the_other_checks() {
-        let verdict = check(&stored(4, 32, "yesterday"), &update(4, 20, "tomorrow"));
+        let verdict = check(
+            &stored(4, 32, "yesterday"),
+            &update(4, 20, "tomorrow"),
+            true,
+        );
         assert_eq!(
             verdict,
             Err(Implausible::LapWentBackwards { from: 32, to: 20 })

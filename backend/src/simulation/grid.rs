@@ -5,7 +5,7 @@
 //! written to `GridPlan::notes`, so a prediction can always say what it
 //! assumed.
 
-use super::monte_carlo::{Compound, DriverState, SimConfig};
+use super::monte_carlo::{Compound, DriverState, SimConfig, TyreParams};
 
 /// Laps slower than this multiple of the field's best recent lap are left
 /// out of the pace estimate (safety car, traffic, a mistake). Measured
@@ -44,6 +44,8 @@ pub struct GridDriver {
     pub tyre_age_laps: Option<u32>,
     pub recent_laps_ms: Vec<i64>,
     pub pit_stops: u32,
+    /// This car's own wear on top of the compound's (tyre fit), s/lap.
+    pub wear_delta_s_per_lap: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -147,28 +149,40 @@ fn median(values: &mut [f64]) -> Option<f64> {
 /// once), and the question is whether the laps after it, on fresh tyres of
 /// the next compound, are quicker than staying out by more than the pit
 /// loss. Same lap model as the engine: compound offset + linear wear.
-fn stop_pays_off(compound: Compound, age: u32, laps_remaining: u32, pit_loss_s: f64) -> bool {
-    let wait = compound.life_laps().saturating_sub(age);
+fn stop_pays_off(
+    tyres: &TyreParams,
+    compound: Compound,
+    age: u32,
+    laps_remaining: u32,
+    pit_loss_s: f64,
+    wear_delta: f64,
+) -> bool {
+    let own = |c: Compound| {
+        let mut t = *tyres.get(c);
+        t.degradation_s_per_lap = (t.degradation_s_per_lap + wear_delta).max(0.0);
+        t
+    };
+    let now = own(compound);
+    let wait = now.life_laps.saturating_sub(age);
     let Some(after) = laps_remaining.checked_sub(wait).filter(|&n| n > 0) else {
         return false; // the tyres last to the flag
     };
-    let worn_from = age.max(compound.life_laps());
-    let next = compound.next_stint();
+    let worn_from = age.max(now.life_laps);
+    let next = own(compound.next_stint());
     let gain: f64 = (0..after)
-        .map(|k| {
-            let stay = compound.pace_offset_s()
-                + compound.degradation_s_per_lap() * f64::from(worn_from + k);
-            let fresh = next.pace_offset_s() + next.degradation_s_per_lap() * f64::from(k);
-            stay - fresh
-        })
+        .map(|k| now.cost_s(worn_from + k) - next.cost_s(k))
         .sum();
     gain > pit_loss_s
 }
 
+/// `tyres` is what the engine will run with (the priors, or this race's
+/// fitted numbers), so the pace estimate takes out the same tyre cost the
+/// engine will put back in.
 pub fn build_grid(
     drivers: &[GridDriver],
     total_laps: Option<u32>,
     leader_laps: u32,
+    tyres: &TyreParams,
 ) -> Result<GridPlan, GridError> {
     let total_laps = total_laps.ok_or(GridError::TotalLapsUnknown)?;
     let laps_remaining = total_laps.saturating_sub(leader_laps);
@@ -187,7 +201,7 @@ pub fn build_grid(
         .collect();
 
     // Tyres first: the base pace estimate takes the tyre's effect out.
-    let tyres: Vec<(Compound, u32)> = running
+    let on_car: Vec<(Compound, u32)> = running
         .iter()
         .map(|d| {
             let compound = parse_compound(d.compound.as_deref()).unwrap_or_else(|| {
@@ -216,12 +230,12 @@ pub fn build_grid(
         .collect();
     let own_bases: Vec<Option<(f64, f64)>> = samples
         .iter()
-        .zip(&tyres)
-        .map(|(sample, &(compound, age))| {
+        .zip(&on_car)
+        .zip(&running)
+        .map(|((sample, &(compound, age)), d)| {
             let s = (*sample)?;
-            let base = s.typical_s
-                - compound.pace_offset_s()
-                - compound.degradation_s_per_lap() * f64::from(age);
+            let wear = d.wear_delta_s_per_lap * f64::from(age);
+            let base = s.typical_s - tyres.get(compound).cost_s(age) - wear;
             let se = s.sd_s / (s.n as f64).sqrt();
             (base.is_finite() && base > 0.0).then_some((base, se))
         })
@@ -234,7 +248,7 @@ pub fn build_grid(
     let mut grid = Vec::with_capacity(running.len());
     let mut prev_gap_s = 0.0_f64;
     for (i, d) in running.iter().enumerate() {
-        let (compound, tyre_age_laps) = tyres[i];
+        let (compound, tyre_age_laps) = on_car[i];
 
         let (base_lap_s, base_lap_sd_s) = match own_bases[i] {
             Some((own, se)) => shrink(own, se, field_base),
@@ -285,7 +299,14 @@ pub fn build_grid(
         // tyres are worn out, so this is permission to stop, not a forced
         // stop. Tyres merely past their life with a few laps left are not a
         // reason to pit: nobody stops on the last lap for fresh tyres.
-        let worth_it = stop_pays_off(compound, tyre_age_laps, laps_remaining, pit_loss_s);
+        let worth_it = stop_pays_off(
+            tyres,
+            compound,
+            tyre_age_laps,
+            laps_remaining,
+            pit_loss_s,
+            d.wear_delta_s_per_lap,
+        );
         let dry = matches!(compound, Compound::Soft | Compound::Medium | Compound::Hard);
         let pit_stops_remaining = u32::from(worth_it || (d.pit_stops == 0 && dry));
 
@@ -297,6 +318,7 @@ pub fn build_grid(
             compound,
             tyre_age_laps,
             pit_stops_remaining,
+            wear_delta_s_per_lap: d.wear_delta_s_per_lap,
         });
     }
 
@@ -312,6 +334,15 @@ pub fn build_grid(
 mod tests {
     use super::*;
 
+    /// build_grid with the fixed priors, as before the live fit.
+    fn build(
+        drivers: &[GridDriver],
+        total_laps: Option<u32>,
+        leader_laps: u32,
+    ) -> Result<GridPlan, GridError> {
+        build_grid(drivers, total_laps, leader_laps, &TyreParams::default())
+    }
+
     fn car(number: u32, position: u32, gap_ms: i64, laps: &[i64]) -> GridDriver {
         GridDriver {
             driver_number: number,
@@ -322,6 +353,7 @@ mod tests {
             tyre_age_laps: Some(10),
             recent_laps_ms: laps.to_vec(),
             pit_stops: 0,
+            wear_delta_s_per_lap: 0.0,
         }
     }
 
@@ -342,7 +374,7 @@ mod tests {
     #[test]
     fn thin_evidence_stays_near_the_field_and_stays_unsure() {
         let field = |laps: &[i64]| {
-            build_grid(
+            build(
                 &[
                     car(4, 1, 0, laps),
                     car(44, 2, 1_000, &[72_000, 72_000, 72_000]),
@@ -372,7 +404,7 @@ mod tests {
     #[test]
     fn grid_is_in_running_order_with_tyre_effect_removed() {
         let drivers = vec![car(44, 2, 1_500, &[72_000]), car(4, 1, 0, &[71_000])];
-        let plan = build_grid(&drivers, Some(71), 21).unwrap();
+        let plan = build(&drivers, Some(71), 21).unwrap();
         assert_eq!(plan.laps_remaining, 50);
         assert_eq!(
             plan.grid
@@ -400,7 +432,7 @@ mod tests {
             car(44, 2, 2_000, &[72_000]),
             lapped,
         ];
-        let plan = build_grid(&drivers, Some(71), 21).unwrap();
+        let plan = build(&drivers, Some(71), 21).unwrap();
 
         let lapped = &plan.grid[2];
         assert_eq!(lapped.compound, Compound::Medium);
@@ -420,7 +452,7 @@ mod tests {
             car(44, 2, 3_000, &[71_000]),
             car(1, 3, 2_500, &[71_000]),
         ];
-        let plan = build_grid(&drivers, Some(71), 10).unwrap();
+        let plan = build(&drivers, Some(71), 10).unwrap();
         assert_eq!(plan.grid[2].gap_to_leader_s, 3.0);
     }
 
@@ -428,7 +460,7 @@ mod tests {
     fn cars_without_a_position_are_excluded() {
         let mut out = car(18, 1, 0, &[71_000]);
         out.position = None;
-        let plan = build_grid(&[car(4, 1, 0, &[71_000]), out], Some(71), 10).unwrap();
+        let plan = build(&[car(4, 1, 0, &[71_000]), out], Some(71), 10).unwrap();
         assert_eq!(plan.grid.len(), 1);
         assert_eq!(plan.excluded, vec![18]);
     }
@@ -441,7 +473,7 @@ mod tests {
         fresh_hard.pit_stops = 1;
         let mut not_stopped = car(44, 2, 1_000, &[71_000]);
         not_stopped.tyre_age_laps = Some(5);
-        let plan = build_grid(&[fresh_hard, not_stopped], Some(71), 61).unwrap();
+        let plan = build(&[fresh_hard, not_stopped], Some(71), 61).unwrap();
         // 10 laps left on fresh hards after a stop: no more stops.
         assert_eq!(plan.grid[0].pit_stops_remaining, 0);
         // Hasn't stopped yet: still owes one.
@@ -451,7 +483,7 @@ mod tests {
     #[test]
     fn plenty_of_laps_never_make_pace_certain() {
         let steady = [72_000, 72_010, 71_990, 72_000, 72_005];
-        let plan = build_grid(
+        let plan = build(
             &[car(4, 1, 0, &steady), car(44, 2, 1_000, &steady)],
             Some(71),
             10,
@@ -467,20 +499,21 @@ mod tests {
         let mut leader = car(4, 1, 0, &[73_500]);
         leader.tyre_age_laps = Some(29);
         leader.pit_stops = 2;
-        let plan = build_grid(&[leader.clone()], Some(71), 70).unwrap();
+        let plan = build(&[leader.clone()], Some(71), 70).unwrap();
         assert_eq!(plan.grid[0].pit_stops_remaining, 0);
 
         // Same tyres with 40 laps to go: a stop pays for itself.
-        let plan = build_grid(&[leader], Some(71), 31).unwrap();
+        let plan = build(&[leader], Some(71), 31).unwrap();
         assert_eq!(plan.grid[0].pit_stops_remaining, 1);
     }
 
     #[test]
     fn stop_pays_off_only_with_enough_laps_after_it() {
         let loss = SimConfig::default().pit_loss_s;
-        assert!(!stop_pays_off(Compound::Medium, 29, 1, loss));
-        assert!(!stop_pays_off(Compound::Medium, 5, 20, loss)); // lasts to the flag
-        assert!(stop_pays_off(Compound::Soft, 10, 50, loss));
+        let pays = |c, age, left| stop_pays_off(&TyreParams::default(), c, age, left, loss, 0.0);
+        assert!(!pays(Compound::Medium, 29, 1));
+        assert!(!pays(Compound::Medium, 5, 20)); // lasts to the flag
+        assert!(pays(Compound::Soft, 10, 50));
     }
 
     #[test]
@@ -492,7 +525,7 @@ mod tests {
         let mut lapped = car(43, 3, 0, &[75_000]);
         lapped.gap_to_leader_ms = None;
         lapped.lap_number = Some(8);
-        let plan = build_grid(&[leader, pitted, lapped], Some(71), 10).unwrap();
+        let plan = build(&[leader, pitted, lapped], Some(71), 10).unwrap();
         assert_eq!(plan.grid[1].gap_to_leader_s, UNKNOWN_GAP_FILL_S);
         assert!(plan.grid[2].gap_to_leader_s > 70.0);
     }
@@ -501,24 +534,24 @@ mod tests {
     fn errors_when_the_engine_would_have_nothing_to_go_on() {
         let err = |r: Result<GridPlan, GridError>| r.err();
         assert_eq!(
-            err(build_grid(&[car(4, 1, 0, &[71_000])], None, 0)),
+            err(build(&[car(4, 1, 0, &[71_000])], None, 0)),
             Some(GridError::TotalLapsUnknown)
         );
         let mut nowhere = car(4, 1, 0, &[71_000]);
         nowhere.position = None;
         assert_eq!(
-            err(build_grid(&[nowhere], Some(71), 0)),
+            err(build(&[nowhere], Some(71), 0)),
             Some(GridError::NothingRunning)
         );
         assert_eq!(
-            err(build_grid(&[car(4, 1, 0, &[])], Some(71), 0)),
+            err(build(&[car(4, 1, 0, &[])], Some(71), 0)),
             Some(GridError::NoLapTimes)
         );
     }
 
     #[test]
     fn finished_race_has_no_laps_left() {
-        let plan = build_grid(&[car(4, 1, 0, &[71_000])], Some(71), 75).unwrap();
+        let plan = build(&[car(4, 1, 0, &[71_000])], Some(71), 75).unwrap();
         assert_eq!(plan.laps_remaining, 0);
     }
 }

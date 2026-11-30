@@ -1,22 +1,22 @@
 //! Snapshot capture: the last minute of race data and predictions, kept in
 //! memory so the dashboard's "Capture snapshot" buttons can save the last
-//! N seconds to the database.
+//! N seconds to the snapshot data lake.
 //!
 //! ```text
 //! /ingest timing_update, track_status ──┐
 //!                                       ├─> RingBuffer (last RETAIN seconds)
 //! simulation runner predictions ────────┘        │
-//!                     POST /snapshots {seconds} ─┴─> state_snapshots row,
-//!                                                    trigger_reason = 'capture'
+//!                     POST /snapshots {seconds} ─┴─> data lake file (datalake.rs),
+//!                                                    indexed in `captures`
 //! ```
 //!
 //! "Last N seconds" is wall-clock time on the backend: what an operator
 //! watched on the dashboard just before pressing the button. In a replay
 //! at 10x speed, 15 seconds therefore holds about 150 seconds of race.
 //!
-//! Captures are saved with `trigger_reason = 'capture'`, so they can be
-//! told apart from the `'periodic'` row written for every timing update.
-//! That flag is what the data lake export (Sprint 9) selects on.
+//! Captures are files in the data lake (`datalake.rs`), indexed in the
+//! `captures` table; they are no longer `state_snapshots` rows, which hold
+//! the live race's timing updates.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -194,7 +194,7 @@ pub fn counts(entries: &[Entry]) -> Counts {
     counts
 }
 
-/// The JSON saved in `state_snapshots.state` for one capture. Entries stay
+/// The JSON filed in the data lake for one capture. Entries stay
 /// in arrival order so a capture can be replayed as it happened.
 pub fn capture_document(window_s: u64, requested_at_ms: u64, entries: &[Entry]) -> Value {
     json!({

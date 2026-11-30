@@ -8,8 +8,11 @@
 //! - **Lap time** comes from a [`LapTimeModel`]. The default [`TyreModel`] is
 //!   base pace + compound offset + linear degradation per lap of tyre age.
 //!   An ONNX-backed model can implement the same trait later.
-//! - **Tyres**: a driver with stops left pits once the tyre passes its life,
-//!   losing `pit_loss_s` and switching compound.
+//! - **Tyres**: each compound's offset, wear and life come from
+//!   [`SimConfig::tyres`]: the fixed priors ([`TyreParams::default`]) until
+//!   `tyre_fit.rs` has measured them from the race.
+//!   A driver with stops left pits once the tyre passes its life, losing
+//!   `pit_loss_s` and switching compound.
 //! - **Aero (dirty air)**: a car starting a lap within `dirty_air_window_s` of
 //!   the car ahead loses `dirty_air_penalty_s`, and can only pass if it is
 //!   at least `overtake_margin_s` quicker that lap.
@@ -28,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 // --- Inputs ------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Compound {
     Soft,
     Medium,
@@ -38,37 +41,34 @@ pub enum Compound {
 }
 
 impl Compound {
-    /// Seconds per lap slower than a fresh soft (dry-track baseline).
-    pub fn pace_offset_s(self) -> f64 {
-        match self {
-            Compound::Soft => 0.0,
-            Compound::Medium => 0.4,
-            Compound::Hard => 0.8,
-            Compound::Intermediate => 4.0,
-            Compound::Wet => 7.0,
+    pub const ALL: [Compound; 5] = [
+        Compound::Soft,
+        Compound::Medium,
+        Compound::Hard,
+        Compound::Intermediate,
+        Compound::Wet,
+    ];
+
+    /// The hand-picked numbers the engine started with, the same for every
+    /// track. `tyre_fit.rs` starts from these and moves toward what the
+    /// race shows as laps build up.
+    pub fn prior(self) -> CompoundParams {
+        let (pace_offset_s, degradation_s_per_lap, life_laps) = match self {
+            Compound::Soft => (0.0, 0.08, 18),
+            Compound::Medium => (0.4, 0.05, 28),
+            Compound::Hard => (0.8, 0.03, 40),
+            Compound::Intermediate => (4.0, 0.06, 30),
+            Compound::Wet => (7.0, 0.04, 35),
+        };
+        CompoundParams {
+            pace_offset_s,
+            degradation_s_per_lap,
+            life_laps,
         }
     }
 
-    /// Seconds lost per lap of tyre age.
-    pub fn degradation_s_per_lap(self) -> f64 {
-        match self {
-            Compound::Soft => 0.08,
-            Compound::Medium => 0.05,
-            Compound::Hard => 0.03,
-            Compound::Intermediate => 0.06,
-            Compound::Wet => 0.04,
-        }
-    }
-
-    /// Laps after which a driver with stops left will pit.
-    pub fn life_laps(self) -> u32 {
-        match self {
-            Compound::Soft => 18,
-            Compound::Medium => 28,
-            Compound::Hard => 40,
-            Compound::Intermediate => 30,
-            Compound::Wet => 35,
-        }
+    fn index(self) -> usize {
+        self as usize
     }
 
     /// Compound fitted at a pit stop. Dry tyres alternate so the two-compound
@@ -79,6 +79,50 @@ impl Compound {
             Compound::Hard => Compound::Medium,
             other => other,
         }
+    }
+}
+
+/// How one compound behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CompoundParams {
+    /// Seconds per lap slower than a fresh soft (dry-track baseline).
+    pub pace_offset_s: f64,
+    /// Seconds lost per lap of tyre age (linear).
+    pub degradation_s_per_lap: f64,
+    /// Laps after which a driver with stops left will pit.
+    pub life_laps: u32,
+}
+
+impl CompoundParams {
+    /// What this tyre costs over a fresh soft at `age` laps old.
+    pub fn cost_s(&self, age: u32) -> f64 {
+        self.pace_offset_s + self.degradation_s_per_lap * f64::from(age)
+    }
+}
+
+/// Every compound's numbers, as the engine uses them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TyreParams {
+    /// Indexed by `Compound as usize`.
+    compounds: [CompoundParams; 5],
+}
+
+impl Default for TyreParams {
+    /// The fixed priors.
+    fn default() -> Self {
+        Self {
+            compounds: Compound::ALL.map(Compound::prior),
+        }
+    }
+}
+
+impl TyreParams {
+    pub fn get(&self, compound: Compound) -> &CompoundParams {
+        &self.compounds[compound.index()]
+    }
+
+    pub fn set(&mut self, compound: Compound, params: CompoundParams) {
+        self.compounds[compound.index()] = params;
     }
 }
 
@@ -97,6 +141,20 @@ pub struct DriverState {
     pub compound: Compound,
     pub tyre_age_laps: u32,
     pub pit_stops_remaining: u32,
+    /// This car's wear on top of the compound's, s/lap (from the tyre fit;
+    /// 0 = the compound's own number).
+    #[serde(default)]
+    pub wear_delta_s_per_lap: f64,
+}
+
+impl DriverState {
+    /// The numbers for this car on `compound`, its own wear included.
+    pub fn tyre(&self, tyres: &TyreParams, compound: Compound) -> CompoundParams {
+        let mut tyre = *tyres.get(compound);
+        tyre.degradation_s_per_lap =
+            (tyre.degradation_s_per_lap + self.wear_delta_s_per_lap).max(0.0);
+        tyre
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +168,9 @@ pub struct SimConfig {
     pub dirty_air_window_s: f64,
     pub dirty_air_penalty_s: f64,
     pub overtake_margin_s: f64,
+    /// Compound offsets, wear and tyre life.
+    #[serde(default)]
+    pub tyres: TyreParams,
 }
 
 impl Default for SimConfig {
@@ -123,16 +184,23 @@ impl Default for SimConfig {
             dirty_air_window_s: 1.0,
             dirty_air_penalty_s: 0.3,
             overtake_margin_s: 0.5,
+            tyres: TyreParams::default(),
         }
     }
 }
 
-/// What a lap-time model sees for one car on one lap.
+/// What a lap-time model sees for one car on one lap. The built-in
+/// `TyreModel` reads only the pace and tyre fields; the rest are there for
+/// models that use them (an ONNX model; the adversarial tests read the
+/// driver number), so they are allowed to go unread.
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct CarLap {
     pub driver_number: u32,
     pub base_lap_s: f64,
     pub compound: Compound,
+    /// The numbers for `compound` this run is using.
+    pub tyre: CompoundParams,
     pub tyre_age_laps: u32,
     /// 1-based lap of the remaining stint being simulated.
     pub lap: u32,
@@ -149,9 +217,27 @@ pub struct TyreModel;
 
 impl LapTimeModel for TyreModel {
     fn lap_time_s(&self, car: &CarLap) -> f64 {
-        car.base_lap_s
-            + car.compound.pace_offset_s()
-            + car.compound.degradation_s_per_lap() * f64::from(car.tyre_age_laps)
+        car.base_lap_s + car.tyre.cost_s(car.tyre_age_laps)
+    }
+}
+
+/// How far a model's lap may stray from the tyre model's before the engine
+/// stops trusting it: half to double. A real lap, even behind a safety car,
+/// stays well inside that.
+const MODEL_LAP_BAND: std::ops::RangeInclusive<f64> = 0.5..=2.0;
+
+/// The model's lap time, or the tyre model's when the answer is nonsense:
+/// not a finite number, or outside [`MODEL_LAP_BAND`] of the tyre model's
+/// lap for the same car. A broken model (an ONNX file giving NaN, infinite,
+/// zero or negative times) then races on the tyre model rather than
+/// producing a nonsense race.
+fn guarded_lap_time_s(model: &dyn LapTimeModel, car: &CarLap) -> f64 {
+    let fallback = TyreModel.lap_time_s(car);
+    let lap_s = model.lap_time_s(car);
+    if lap_s.is_finite() && MODEL_LAP_BAND.contains(&(lap_s / fallback)) {
+        lap_s
+    } else {
+        fallback
     }
 }
 
@@ -355,15 +441,19 @@ fn run_race(
         for i in 0..cars.len() {
             let car = &mut cars[i];
             let state = &grid[car.driver];
-            let mut lap_s = model.lap_time_s(&CarLap {
-                driver_number: state.driver_number,
-                base_lap_s: car.base_lap_s,
-                compound: car.compound,
-                tyre_age_laps: car.tyre_age_laps,
-                lap,
-            }) + rng.normal(config.lap_noise_sd_s);
+            let mut lap_s = guarded_lap_time_s(
+                model,
+                &CarLap {
+                    driver_number: state.driver_number,
+                    base_lap_s: car.base_lap_s,
+                    compound: car.compound,
+                    tyre: state.tyre(&config.tyres, car.compound),
+                    tyre_age_laps: car.tyre_age_laps,
+                    lap,
+                },
+            ) + rng.normal(config.lap_noise_sd_s);
 
-            if car.stops_left > 0 && car.tyre_age_laps >= car.compound.life_laps() {
+            if car.stops_left > 0 && car.tyre_age_laps >= config.tyres.get(car.compound).life_laps {
                 lap_s += config.pit_loss_s;
                 car.compound = car.compound.next_stint();
                 car.tyre_age_laps = 0;
@@ -452,6 +542,7 @@ mod tests {
             compound: Compound::Medium,
             tyre_age_laps: 5,
             pit_stops_remaining: 0,
+            wear_delta_s_per_lap: 0.0,
         }
     }
 
@@ -675,7 +766,7 @@ mod tests {
     fn worn_tyres_force_a_stop_that_costs_the_lead() {
         // Driver 1 leads by 10 s but is past the medium's life with a stop to make.
         let mut leader = driver(1, 0.0, 90.0);
-        leader.tyre_age_laps = Compound::Medium.life_laps();
+        leader.tyre_age_laps = Compound::Medium.prior().life_laps;
         leader.pit_stops_remaining = 1;
         let grid = vec![leader, driver(2, 10.0, 90.0)];
         let config = SimConfig {
@@ -689,7 +780,7 @@ mod tests {
     #[test]
     fn no_stops_left_means_no_pit_loss() {
         let mut leader = driver(1, 0.0, 90.0);
-        leader.tyre_age_laps = Compound::Medium.life_laps();
+        leader.tyre_age_laps = Compound::Medium.prior().life_laps;
         let grid = vec![leader, driver(2, 10.0, 90.0)];
         let config = SimConfig {
             laps_remaining: 5,
@@ -742,6 +833,7 @@ mod tests {
                 driver_number: 1,
                 base_lap_s: 90.0,
                 compound: Compound::Soft,
+                tyre: Compound::Soft.prior(),
                 tyre_age_laps: age,
                 lap: 1,
             })
@@ -751,8 +843,9 @@ mod tests {
 
     #[test]
     fn harder_compound_starts_slower_but_degrades_less() {
-        assert!(Compound::Hard.pace_offset_s() > Compound::Soft.pace_offset_s());
-        assert!(Compound::Hard.degradation_s_per_lap() < Compound::Soft.degradation_s_per_lap());
+        let (hard, soft) = (Compound::Hard.prior(), Compound::Soft.prior());
+        assert!(hard.pace_offset_s > soft.pace_offset_s);
+        assert!(hard.degradation_s_per_lap < soft.degradation_s_per_lap);
     }
 
     #[test]
@@ -767,6 +860,59 @@ mod tests {
         let grid = vec![driver(1, 0.0, 90.0), driver(2, 5.0, 95.0)];
         let result = simulate_with_model(&grid, &quiet(), &Favour2).unwrap();
         assert_eq!(finishing_order(&result), vec![2, 1]);
+    }
+
+    #[test]
+    fn nonsense_model_laps_fall_back_to_the_tyre_model() {
+        // Driver 2 starts 5 s back on slower pace; a model that "makes them
+        // quicker" with garbage must not change the result.
+        struct Garbage(f64);
+        impl LapTimeModel for Garbage {
+            fn lap_time_s(&self, car: &CarLap) -> f64 {
+                if car.driver_number == 2 { self.0 } else { 90.0 }
+            }
+        }
+        let grid = vec![driver(1, 0.0, 90.0), driver(2, 5.0, 95.0)];
+        let tyre_only = simulate(&grid, &quiet()).unwrap();
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -90.0,
+            1.0,
+            1e9,
+        ] {
+            let result = simulate_with_model(&grid, &quiet(), &Garbage(bad)).unwrap();
+            assert_eq!(
+                finishing_order(&result),
+                finishing_order(&tyre_only),
+                "lap {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn plausible_model_laps_are_kept() {
+        let car = CarLap {
+            driver_number: 1,
+            base_lap_s: 90.0,
+            compound: Compound::Medium,
+            tyre: Compound::Medium.prior(),
+            tyre_age_laps: 5,
+            lap: 1,
+        };
+        struct Fixed(f64);
+        impl LapTimeModel for Fixed {
+            fn lap_time_s(&self, _: &CarLap) -> f64 {
+                self.0
+            }
+        }
+        assert_eq!(guarded_lap_time_s(&Fixed(130.0), &car), 130.0);
+        assert_eq!(
+            guarded_lap_time_s(&Fixed(f64::NAN), &car),
+            TyreModel.lap_time_s(&car)
+        );
     }
 
     // --- Validation ---
@@ -849,6 +995,7 @@ mod tests {
                 compound,
                 tyre_age_laps: age,
                 pit_stops_remaining: stops,
+                wear_delta_s_per_lap: 0.0,
             })
             .collect();
         let config = SimConfig {

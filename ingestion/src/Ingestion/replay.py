@@ -16,6 +16,12 @@ spend its first hour on the pre-race build-up. Use --from-lap 2 for a race:
 F1's LapCount already says lap 1 before the start, so the default of 1
 starts pacing during the build-up. --speed 0 sends everything as fast as
 the backend acks it.
+
+  # Shape a capture into contract messages, without a backend: one envelope
+  # per line, in the order the backend would receive them. Used by the
+  # backend's backtest and as a "bring your own data" file for the
+  # dashboard's historic mode.
+  python replay.py export captures/2026-11-24.jsonl race.messages.jsonl
 """
 
 from __future__ import annotations
@@ -26,48 +32,60 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import requests
+import track_outline
 from backend_link import BackendLink
 from pipeline import Pipeline
-from shaping import format_utc, parse_utc
+from shaping import envelope, format_utc, parse_utc
+from track_outline import TrackOutlines
 
 logger = logging.getLogger(__name__)
 
 # F1's own archive only. (Unofficial mirrors of it are not used.)
 ARCHIVE_URL = "https://livetiming.formula1.com/static/"
-# Topics the pipeline uses. Everything else is skipped to keep downloads small.
-ARCHIVE_TOPICS = (
+# An archive download gets every feed the live client subscribes to
+# (fastf1_client.TOPICS), so a downloaded file has all the data a live
+# capture has. The .z topics (car telemetry, car positions on track) stay
+# compressed, exactly as F1 sends them; the pipeline decodes Position.z.
+#
+# Required: without these there's no race to replay, so a missing one stops
+# the download.
+REQUIRED_TOPICS = (
     "SessionInfo",
     "DriverList",
-    "LapCount",
     "TimingData",
     "TimingAppData",
     "TrackStatus",
-    # Not shaped yet; downloaded so captures have it for the dashboard later.
     "RaceControlMessages",
 )
-# --all-topics adds the rest of what the live client subscribes to
-# (fastf1_client.TOPICS), so a download matches a live capture. These are
-# optional: one the archive doesn't have is skipped with a warning. The .z
-# topics (car telemetry, car positions on track) stay compressed, exactly as
-# F1 sends them, like a live capture; the pipeline passes over them.
-EXTRA_TOPICS = (
+# Optional: the archive may not have them (no LapCount outside races and
+# sprints, no Position.z or CarData.z for some older sessions). A missing one
+# is skipped with a warning, and `--skip TOPIC` leaves one out on purpose.
+OPTIONAL_TOPICS = (
+    "LapCount",
     "Heartbeat",
     "SessionData",
-    "ExtrapolatedClock",
-    "TeamRadio",
-    "TimingStats",
     "WeatherData",
-    "TopThree",
-    "CarData.z",
     "Position.z",
+    "CarData.z",
+    "TimingStats",
+    "ExtrapolatedClock",
+    "TopThree",
+    "TeamRadio",
 )
+ARCHIVE_TOPICS = REQUIRED_TOPICS + OPTIONAL_TOPICS
+# Only races and sprints count laps: other sessions have no stream for these.
+LAP_TOPICS = ("LapCount",)
 HEADERS = {"User-Agent": "BestHTTP", "Accept-Encoding": "gzip, identity"}
+# A replay waits while more than this many updates are queued for the
+# backend (well under BackendLink's queue limit).
+REPLAY_MAX_PENDING = 2_000
 
 Frame = tuple[datetime, str, dict]  # (when, "feed" | "snapshot", line)
 
@@ -186,28 +204,37 @@ def archive_lines(
 
 
 def download_archive(
-    year: int, event: str, name: str, all_topics: bool = False
+    year: int, event: str, name: str, skip: Iterable[str] = ()
 ) -> list[dict]:
     """A session from the archive, as capture-format lines in time order.
-    all_topics also fetches EXTRA_TOPICS, skipping any the archive lacks."""
+
+    Every topic in ARCHIVE_TOPICS except the optional ones in `skip`. A
+    required topic the archive lacks stops the download; an optional one
+    is skipped with a warning (LapCount quietly: only races have one).
+    """
+    skip = set(skip)
+    if required := skip & set(REQUIRED_TOPICS):
+        raise SystemExit(f"Can't skip {', '.join(sorted(required))}: required")
     session = _authed_session()
     path = find_session_path(session, year, event, name)
     logger.info(f"Downloading {path}")
-    streams = {
-        topic: _get(session, f"{path}{topic}.jsonStream") for topic in ARCHIVE_TOPICS
-    }
-    topics = list(ARCHIVE_TOPICS)
-    # Heartbeat is always tried: it makes timestamps real UTC.
-    optional = EXTRA_TOPICS if all_topics else ("Heartbeat",)
-    for topic in optional:
+    streams: dict[str, str] = {}
+    topics: list[str] = []
+    for topic in ARCHIVE_TOPICS:
+        if topic in skip:
+            continue
         try:
             streams[topic] = _get(session, f"{path}{topic}.jsonStream")
         except requests.RequestException as e:
-            logger.warning(f"{topic} stream unavailable: {e}")
+            if topic in REQUIRED_TOPICS:
+                raise
+            if topic in LAP_TOPICS:
+                logger.info(f"No {topic} stream (not a race session?): {e}")
+            else:
+                logger.warning(f"{topic} stream unavailable, skipped: {e}")
             continue
         logger.info(f"Downloaded {topic} ({len(streams[topic]) // 1024} KB)")
-        if all_topics:
-            topics.append(topic)
+        topics.append(topic)
     return archive_lines(year, streams, topics)
 
 
@@ -229,11 +256,14 @@ def replay(
     speed: float = 1.0,
     from_lap: int = 0,
     sleep: Callable[[float], None] = time.sleep,
+    backpressure: Callable[[], None] | None = None,
 ) -> int:
     """Feed capture lines into the pipeline, paced by their 'recv' times.
 
     Returns the number of frames fed. Pacing starts once the lap count reaches
     from_lap (0 = from the first frame); speed <= 0 never waits.
+    backpressure, if given, is called after every frame and may block until
+    the consumer catches up (see main: a replay must not overflow the link).
     """
     fed = 0
     pacing = from_lap <= 0
@@ -261,6 +291,8 @@ def replay(
         else:
             continue
         fed += 1
+        if backpressure is not None:
+            backpressure()
 
         if not pacing:
             current = _int(pipeline.state.topic("LapCount").get("CurrentLap"))
@@ -268,6 +300,106 @@ def replay(
                 pacing = True
                 logger.info(f"Reached lap {current}; replaying at {speed}x")
     return fed
+
+
+# --- Exporting contract messages ---------------------------------------------
+
+
+class FileSink:
+    """A pipeline sink that writes contract envelopes instead of sending them.
+
+    Mirrors BackendLink's ordering rules, so the file is what the backend
+    would have received on one unbroken connection: nothing before the first
+    session_start, flag changes held until there is a session, and a new
+    session starts a new flag history. sent_at is the capture's own recv
+    time (set through `at`), so a replay of the file keeps the race's
+    timeline.
+    """
+
+    def __init__(self, out, positions: bool = True):
+        self.out = out
+        self.positions = positions
+        self.at: datetime | None = None
+        self.seq = 0
+        self.stats: Counter[str] = Counter()
+        self._session_key: tuple | None = None
+        self._held_track: list[dict] = []
+
+    def _write(self, kind: str, payload: dict) -> None:
+        self.seq += 1
+        self.out.write(
+            json.dumps(envelope(kind, self.seq, payload, self.at), ensure_ascii=False)
+            + "\n"
+        )
+        self.stats[kind] += 1
+
+    def set_session(self, payload: dict) -> None:
+        key = (
+            payload.get("season"),
+            payload.get("event_name"),
+            payload.get("session_type"),
+        )
+        new_session = self._session_key is not None and key != self._session_key
+        self._session_key = key
+        if new_session:
+            self._held_track = []
+        self._write("session_start", payload)
+        for status in self._held_track:
+            self._write("track_status", status)
+        self._held_track = []
+
+    def submit_track_status(self, payload: dict) -> None:
+        if self._session_key is None:
+            self._held_track.append(payload)
+        else:
+            self._write("track_status", payload)
+
+    def submit_race_control(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("race_control", payload)
+
+    def set_weather(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("weather", payload)
+
+    def set_track_outline(self, payload: dict) -> None:
+        if self._session_key is not None:
+            self._write("track_outline", payload)
+
+    def submit_positions(self, payload: dict) -> None:
+        if self.positions and self._session_key is not None:
+            self._write("car_positions", payload)
+
+    def submit_timing(self, payload: dict) -> None:
+        if self._session_key is None:
+            self.stats["dropped_no_session"] += 1
+            return
+        self._write("timing_update", payload)
+
+
+def export_messages(
+    lines: Iterable[dict],
+    out,
+    positions: bool = True,
+    outlines: TrackOutlines | None = None,
+) -> FileSink:
+    """Shape capture lines into contract messages written to `out`. With
+    `outlines`, each event's track_outline follows its first session_start."""
+    sink = FileSink(out, positions=positions)
+    pipeline = Pipeline(
+        sink, source="replay:export", outlines=outlines, background_outlines=False
+    )
+
+    def stamped() -> Iterator[dict]:
+        for line in lines:
+            try:
+                sink.at = parse_utc(line["recv"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            yield line
+
+    replay(stamped(), pipeline, speed=0)
+    return sink
 
 
 def _int(value: Any) -> int | None:
@@ -293,10 +425,25 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--save", help="also write the download to this capture file")
     a.add_argument("--download-only", action="store_true")
     a.add_argument(
-        "--all-topics",
+        "--skip",
+        action="append",
+        default=[],
+        choices=OPTIONAL_TOPICS,
+        metavar="TOPIC",
+        help="leave out an optional topic (repeatable), e.g. --skip CarData.z; "
+        f"optional: {', '.join(OPTIONAL_TOPICS)}",
+    )
+    # Every topic is downloaded now; accepted so old commands still work.
+    a.add_argument("--all-topics", action="store_true", help=argparse.SUPPRESS)
+    e = sub.add_parser(
+        "export", help="shape a capture into contract messages (no backend needed)"
+    )
+    e.add_argument("path")
+    e.add_argument("out", help="contract messages, one JSON envelope per line")
+    e.add_argument(
+        "--no-positions",
         action="store_true",
-        help="also download every other feed the live client subscribes to, "
-        "including car positions (Position.z) and telemetry (CarData.z)",
+        help="leave out car_positions (much smaller; the backtest doesn't need them)",
     )
     for p in (f, a):
         p.add_argument(
@@ -320,9 +467,20 @@ def main(argv: list[str] | None = None) -> int:
         handlers=[logging.StreamHandler(sys.stdout)],
     )
 
+    if args.source == "export":
+        with open(args.out, "w", encoding="utf-8") as out:
+            sink = export_messages(
+                read_capture(args.path),
+                out,
+                positions=not args.no_positions,
+                outlines=track_outline.from_env(),
+            )
+        logger.info(f"Wrote {sink.seq} messages to {args.out}: {dict(sink.stats)}")
+        return 0
+
     if args.source == "archive":
         lines: Iterable[dict] = download_archive(
-            args.year, args.event, args.session, all_topics=args.all_topics
+            args.year, args.event, args.session, skip=args.skip
         )
         if args.save:
             save_capture(lines, args.save)
@@ -334,9 +492,31 @@ def main(argv: list[str] | None = None) -> int:
 
     link = BackendLink(args.url)
     link.start()
-    pipeline = Pipeline(link, source=f"replay:{args.source}")
+    # Connected first, so a session change in the file waits for the old
+    # session's updates to go out under it (BackendLink.set_session).
+    if not link.connected.wait(30):
+        logger.error(f"Backend at {args.url} not reachable")
+        link.stop()
+        return 1
+
+    def backpressure() -> None:
+        # The link's queue drops the oldest update when full, which is
+        # right live (newest wins) and wrong for a replay of a file: wait
+        # for it instead, so --speed 0 sends every frame.
+        while link.pending() > REPLAY_MAX_PENDING and link.connected.is_set():
+            time.sleep(0.005)
+
+    pipeline = Pipeline(
+        link, source=f"replay:{args.source}", outlines=track_outline.from_env()
+    )
     started = time.monotonic()
-    fed = replay(lines, pipeline, speed=args.speed, from_lap=args.from_lap)
+    fed = replay(
+        lines,
+        pipeline,
+        speed=args.speed,
+        from_lap=args.from_lap,
+        backpressure=backpressure,
+    )
     logger.info(
         f"Fed {fed} frames in {time.monotonic() - started:.0f}s; waiting for the backend to ack"
     )

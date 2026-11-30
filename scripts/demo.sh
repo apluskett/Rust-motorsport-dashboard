@@ -22,7 +22,7 @@ until (exec 3<>/dev/tcp/localhost/3000) 2>/dev/null; do sleep 1; done
 
 read -rp "Dashboard open? Press Enter to start the replay..."
 cd ingestion
-# The full download (--all-topics) has car positions for the moving map;
+# The full download (every topic) has car positions for the moving map;
 # fall back to the timing-only capture without it. CAPTURE overrides both.
 CAPTURE="${CAPTURE:-captures/2025-sao-paulo-race-full.jsonl}"
 [ -f "$CAPTURE" ] || CAPTURE=captures/2025-sao-paulo-race.jsonl

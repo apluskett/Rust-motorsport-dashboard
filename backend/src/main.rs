@@ -2,8 +2,12 @@
 
 mod api;
 mod app;
+mod datalake;
 mod db_writer;
+#[cfg(test)]
+mod integration_tests;
 mod race_state;
+mod replays;
 mod simulation;
 mod snapshots;
 mod strategy;
@@ -17,7 +21,7 @@ use crate::snapshots::EntryKind;
 use axum::{
     Router,
     extract::{
-        State,
+        DefaultBodyLimit, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::Response,
@@ -200,11 +204,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         let outcome = {
                             let mut live = state.live.write().await;
 
+                            let settled = live.order_settled(&race_state.recorded_at);
                             let verdict = live
                                 .drivers
                                 .get(&race_state.driver_number)
                                 .map_or(Ok(Verdict::Fresh), |previous| {
-                                    plausibility::check(previous, &race_state)
+                                    plausibility::check(previous, &race_state, settled)
                                 });
 
                             match verdict {
@@ -565,6 +570,51 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         state.board_changed();
                     }
 
+                    "race_control" | "weather" => {
+                        // Flags and weather belong to a session, and only
+                        // change what the dashboard shows: no new
+                        // simulation run, just a board update.
+                        let applied = if session_id.is_none() {
+                            Err("session_not_started")
+                        } else {
+                            let mut live = state.live.write().await;
+                            apply_side_message(&mut live, &message.message_type, message.payload)
+                        };
+                        match applied {
+                            Ok(()) => state.board_changed(),
+                            Err(reason) => {
+                                eprintln!(
+                                    "{} rejected for seq {seq}: {reason}",
+                                    message.message_type
+                                );
+                                if !send_response(&mut socket, RaceResponse::nack(seq, reason))
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
+                    "track_outline" => {
+                        // The circuit's shape: kept with the race (a page
+                        // opened later gets it on connect) and sent to every
+                        // dashboard now. Not persisted or snapshotted.
+                        let applied = if session_id.is_none() {
+                            Err("session_not_started")
+                        } else {
+                            apply_track_outline(&state, message.payload).await
+                        };
+                        if let Err(reason) = applied {
+                            eprintln!("track_outline rejected for seq {seq}: {reason}");
+                            if !send_response(&mut socket, RaceResponse::nack(seq, reason)).await {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+
                     "heartbeat" => {}
 
                     unknown_type => {
@@ -608,6 +658,80 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     println!("WebSocket connection closed");
 }
 
+/// A `race_control` or `weather` payload, parsed, validated and applied
+/// to the live race; the nack reason if not.
+fn apply_side_message(
+    live: &mut race_state::live::LiveRace,
+    kind: &str,
+    payload: serde_json::Value,
+) -> Result<(), &'static str> {
+    use race_state::state::{RaceControl, Weather};
+    use race_state::validation::{validate_race_control, validate_weather};
+    let result = match kind {
+        "race_control" => {
+            let flag: RaceControl = serde_json::from_value(payload).map_err(|_| "malformed")?;
+            validate_race_control(&flag).map_err(|_| "failed_validation")?;
+            live.apply_race_control(&flag)
+        }
+        _ => {
+            let weather: Weather = serde_json::from_value(payload).map_err(|_| "malformed")?;
+            validate_weather(&weather).map_err(|_| "failed_validation")?;
+            live.apply_weather(&weather)
+        }
+    };
+    result.map_err(|_| "failed_validation")
+}
+
+/// A `track_outline` payload, parsed, validated, stored on the live race
+/// and broadcast to dashboards; the nack reason if not.
+async fn apply_track_outline(
+    state: &AppState,
+    payload: serde_json::Value,
+) -> Result<(), &'static str> {
+    use race_state::state::TrackOutline;
+    use race_state::validation::validate_track_outline;
+    let outline: TrackOutline = serde_json::from_value(payload).map_err(|_| "malformed")?;
+    validate_track_outline(&outline).map_err(|_| "failed_validation")?;
+    let frame = outline.frame();
+    println!(
+        "Track outline for {} {}: {} points ({})",
+        outline.season,
+        outline.event_name,
+        outline.points.len(),
+        outline.source
+    );
+    state
+        .live
+        .write()
+        .await
+        .apply_track_outline(outline)
+        .map_err(|_| "failed_validation")?;
+    // An error here only means no dashboard is connected.
+    let _ = state.predictions.send(frame.into());
+    Ok(())
+}
+
+/// Every route the backend serves. Separate from `main` so the integration
+/// tests (`integration_tests.rs`) serve exactly the same app.
+fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/ingest", get(ingest_handler))
+        .route("/ws", get(api::ws::ws_handler))
+        .route(
+            "/snapshots",
+            post(api::snapshots::capture_handler).get(api::snapshots::list_handler),
+        )
+        .route("/snapshots/file", get(api::snapshots::file_handler))
+        .route(
+            "/replays",
+            post(api::replays::start_handler)
+                .layer(DefaultBodyLimit::max(api::replays::MAX_UPLOAD_BYTES)),
+        )
+        .route("/replays/{id}/ws", get(api::replays::ws_handler))
+        .with_state(state)
+}
+
 #[tokio::main]
 async fn main() {
     // Load variables from backend/.env if the file exists.
@@ -625,6 +749,20 @@ async fn main() {
 
     println!("Connected to PostgreSQL");
 
+    // Bring the schema up to date before anything reads or writes it. sqlx
+    // records each applied file in `_sqlx_migrations`, so an up-to-date
+    // database runs nothing and a new `000N_*.sql` runs just that file.
+    // A failed (or edited, already-applied) migration stops the backend
+    // here on purpose: the healthcheck then fails and nothing downstream
+    // starts on a half-migrated schema. The files are compiled into the
+    // binary (see build.rs), so the image needs no migrations folder.
+    sqlx::migrate!("../migrations")
+        .run(&pool)
+        .await
+        .expect("Failed to apply database migrations");
+
+    println!("Database schema up to date");
+
     let (state, sim_rx) = AppState::new(pool);
     // Subscribed before the runner starts, so no prediction is missed.
     tokio::spawn(snapshots::record_predictions(
@@ -637,12 +775,7 @@ async fn main() {
         sim_rx,
     ));
 
-    let app = Router::new()
-        .route("/health", get(health_handler))
-        .route("/ingest", get(ingest_handler))
-        .route("/ws", get(api::ws::ws_handler))
-        .route("/snapshots", post(api::snapshots::capture_handler))
-        .with_state(state);
+    let app = app(state);
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
 
