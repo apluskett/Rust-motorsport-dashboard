@@ -615,3 +615,12 @@ the format and the explanation requirement.
   Heartbeat time and the newest frame time seen. On the Qatar export:
   11,454 such nacks before, none after. Covered by two tests
 - **PR:** #38
+
+## ingestion/src/Ingestion/send_faults.py and Project-Manual/DEMO_SCRIPT.md
+- **Source:** Claude, reviewed and rehearsed by Zack
+- **What it's for:** The fault-injection demo. Sends five bad messages of
+  different kinds down one ingest socket and reports what came back, so the
+  demo shows the validation layers working rather than describing them. The
+  demo script is the runbook: prerequisites, run order, what to say, timings
+  and what to do when something breaks
+- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
