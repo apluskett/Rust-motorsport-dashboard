@@ -623,4 +623,4 @@ the format and the explanation requirement.
   demo shows the validation layers working rather than describing them. The
   demo script is the runbook: prerequisites, run order, what to say, timings
   and what to do when something breaks
-- **PR:** <TODO: link once the PR is opened>; the writeup goes in the PR description
+- **PR:** <(https://github.com/apluskett/Rust-motorsport-dashboard/compare/sprint9/demo?expand=1)>
